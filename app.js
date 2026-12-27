@@ -39,7 +39,7 @@ const store = {
 };
 
 // Server data
-const S = { billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
+const S = { hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
 // Screen-only state
 const ui = {
   tab: 'items', activePerson: null, openPerson: null,
@@ -217,6 +217,23 @@ async function load() {
   render();
 }
 
+// Host login: the PIN unlocks every bill (and its host key) in any browser
+async function loadHostBills(pin) {
+  pin = (pin || store.get('bs_pin') || '').trim();
+  if (!pin || !sb) return false;
+  const { data, error } = await sb.rpc('bill_host_bills', { p_pin: pin });
+  if (error) {
+    if (/wrong host pin/i.test(error.message)) { store.del('bs_pin'); S.hostBills = null; }
+    else if (/could not find the function/i.test(error.message)) toast('⚙️ Run the latest Supabase SQL to sync bills across browsers');
+    else console.error(error);
+    return false;
+  }
+  store.set('bs_pin', pin);
+  S.hostBills = data || [];
+  for (const b of S.hostBills) store.set('bs_host_' + b.bill_id, b.host_key);
+  return true;
+}
+
 let refreshTimer;
 function refreshSoon() {
   clearTimeout(refreshTimer);
@@ -345,7 +362,7 @@ function claimPid() {
 const A = {
   async newBill() {
     const pin = (store.get('bs_pin') || ui.pin).trim();
-    if (!pin) { ui.showPin = true; render(); document.getElementById('pin')?.focus(); return; }
+    if (!pin) { A.showPinBox(); return; }
     ui.busy = true; render();
     const id = randId(20);
     const key = randId(32);
@@ -368,9 +385,20 @@ const A = {
     ui.tab = 'items'; ui.importOpen = true;
     start();
   },
+  hidePinBox() { ui.showPin = false; ui.pin = ''; render(); },
   showPinBox() { ui.showPin = true; render(); document.getElementById('pin')?.focus(); },
+  async unlock() {
+    const pin = ui.pin.trim();
+    if (!pin) { toast('🔒 Enter your host PIN'); return; }
+    ui.busy = true; render();
+    const ok = await loadHostBills(pin);
+    ui.busy = false;
+    if (ok) { ui.pin = ''; ui.showPin = false; toast('🔓 Welcome back'); }
+    else if (!store.get('bs_pin')) toast('🔒 Wrong PIN — try again');
+    render();
+  },
   async deleteBill(d) {
-    const r = getRecent().find((x) => x.id === d.id);
+    const r = homeBills().find((x) => x.id === d.id);
     if (!confirm(`Delete "${r ? r.title : 'this bill'}" for everyone?\n\nFriends' links will stop working. This can't be undone.`)) return;
     const { error } = await sb.rpc('bill_delete', { p_bill: d.id, p_key: store.get('bs_host_' + d.id) });
     // "Only the host" also happens when the bill already expired, so it's safe to drop it from the list
@@ -380,6 +408,7 @@ const A = {
       return;
     }
     saveRecent(getRecent().filter((x) => x.id !== d.id));
+    if (S.hostBills) S.hostBills = S.hostBills.filter((b) => b.bill_id !== d.id);
     store.del('bs_host_' + d.id);
     render();
     toast('🗑️ Bill deleted');
@@ -611,26 +640,35 @@ function viewMessage(title, text) {
     <button class="btn ghost full" data-action="home">Home</button></div></main>`;
 }
 
+// Bills from the server when logged in with the PIN, otherwise this browser's list
+function homeBills() {
+  if (S.hostBills) return S.hostBills.map((b) => ({ id: b.bill_id, title: b.title, at: b.created_at, final: b.status === 'final' }));
+  return getRecent();
+}
+
 function viewHome() {
-  const recent = getRecent();
-  const isHostPhone = !!store.get('bs_pin') || recent.length > 0;
+  const hasPin = !!store.get('bs_pin');
+  const bills = homeBills();
+  const startBtn = `<button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Start a new bill'}</button>`;
   const pinBox = `
-    <input id="pin" class="inp big" data-model="pin" data-enter="newBill" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
-    <button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>`;
-  const needPin = !store.get('bs_pin');
+    <input id="pin" class="inp big" data-model="pin" data-enter="unlock" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
+    <button class="btn primary full big" data-action="unlock" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Unlock'}</button>`;
   return `<main class="center-screen">
     <div class="card hero home-hero">
       <div class="emoji">🧾</div>
       <h1>Split it.</h1>
-      ${isHostPhone || ui.showPin ? `
-        <p class="muted">Snap the receipt, share a QR code, everyone taps what they had. No math, no awkward reminders.</p>
-        ${needPin && ui.showPin ? pinBox : needPin ? `<button class="btn primary full big" data-action="showPinBox">✨ Start a new bill</button>` : `<button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>`}` : `
+      ${hasPin ? `
+        <p class="muted">Snap the receipt, share a QR code, everyone taps what they had.</p>
+        ${startBtn}` : ui.showPin ? `
+        <p class="muted">Enter your host PIN to see your bills on this device.</p>
+        ${pinBox}
+        <button class="btn ghost full small" data-action="hidePinBox">Cancel</button>` : `
         <p class="muted">Got a link or QR code from whoever's paying? Open it to join the bill.</p>
         <button class="btn ghost full small" data-action="showPinBox">I'm the host</button>`}
     </div>
-    ${recent.length ? `<section class="card"><h2>🕓 Recent bills</h2><div class="list">
-      ${recent.map((r) => `<div class="row">
-        <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name">🧾 ${esc(r.title)}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
+    ${bills.length && (hasPin || !ui.showPin) ? `<section class="card"><h2>Your bills</h2><div class="list">
+      ${bills.map((r) => `<div class="row">
+        <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name">${esc(r.title)}${r.final ? ' <span class="muted small">· finalized</span>' : ''}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
         <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">🗑️</button>
       </div>`).join('')}
     </div></section>` : ''}
@@ -977,6 +1015,14 @@ function start() {
   subscribe();
   if (S.billId && sb) {
     load().catch((e) => { console.error(e); S.error = 'load'; render(); });
+  }
+  if (sb && store.get('bs_pin') && (!S.billId || !S.hostKey)) {
+    const id = S.billId;
+    loadHostBills().then((ok) => {
+      if (!ok || id !== S.billId) return;
+      if (id && !S.hostKey) S.hostKey = store.get('bs_host_' + id);
+      render();
+    });
   }
 }
 window.addEventListener('popstate', start);

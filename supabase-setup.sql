@@ -137,6 +137,20 @@ begin
   delete from bill_items where bill_id = p_bill;
 end $$;
 
+-- Host login: with the PIN, any browser can list every bill and get its host key.
+create or replace function public.bill_host_bills(p_pin text)
+returns table (bill_id text, title text, status text, created_at timestamptz, host_key text)
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from bill_admin a where a.id = 1 and a.create_pin = p_pin) then
+    raise exception 'Wrong host PIN';
+  end if;
+  return query
+    select b.id, b.title, b.status, b.created_at, s.host_key
+    from bill_bills b join bill_secrets s on s.bill_id = b.id
+    order by b.created_at desc;
+end $$;
+
 create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -191,6 +205,7 @@ grant execute on function
   public.bill_create(text, text, text, text),
   public.bill_delete(text, text),
   public.bill_clear_items(text, text),
+  public.bill_host_bills(text),
   public.bill_update(text, text, jsonb),
   public.bill_add_items(text, text, jsonb),
   public.bill_delete_item(text, text, uuid),
