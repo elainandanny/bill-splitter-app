@@ -181,13 +181,13 @@ textarea.inp { resize: vertical; font-family: ui-monospace, Menlo, monospace; fo
 .claim.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--card)); }
 .claim-tap { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none; text-align: left; transition: transform .1s; }
 .claim-tap:active { transform: scale(.985); }
-.check { width: 36px; height: 36px; border-radius: 50%; background: var(--soft); display: grid; place-items: center; font-size: 19px; font-weight: 800; flex-shrink: 0; }
-.claim.on .check { background: var(--grad); color: var(--on-primary); font-size: 16px; }
+.check { width: 30px; height: 30px; border-radius: 50%; background: var(--card); border: 2px solid var(--line); display: grid; place-items: center; font-size: 19px; font-weight: 800; flex-shrink: 0; }
+.claim.on .check { border-color: transparent; background: var(--grad); color: var(--on-primary); font-size: 16px; }
 .claim-main { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .claim-name { font-size: 16px; font-weight: 700; }
 .claim-who { font-size: 13px; color: var(--muted); font-weight: 500; }
 .left { color: var(--warn); font-weight: 700; }
-.stepper { display: flex; align-items: center; gap: 8px; padding: 0 14px 12px 62px; }
+.stepper { display: flex; align-items: center; gap: 8px; padding: 0 14px 12px 56px; }
 .stepper-label { flex: 1; font-size: 14px; color: var(--muted); font-weight: 600; }
 .stepper button { width: 40px; height: 36px; border-radius: 12px; border: 1.5px solid var(--line); background: var(--card); font-size: 20px; font-weight: 700; color: var(--primary); }
 .stepper button:active { transform: scale(.94); }

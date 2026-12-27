@@ -267,22 +267,7 @@ async function addPerson(name) {
   return p;
 }
 
-/* ---------- grouping & emoji ---------- */
-const FOOD = [
-  [/burger|slider/i, '🍔'], [/steak|beef|\bribs?\b|brisket/i, '🥩'], [/onion ring/i, '🧅'], [/fries|frites|\bchips\b|tots/i, '🍟'], [/pizza/i, '🍕'],
-  [/taco|burrito|quesadilla|nacho/i, '🌮'], [/sushi|sashimi|nigiri|maki/i, '🍣'], [/dumpling|bao|gyoza|potsticker/i, '🥟'],
-  [/ramen|pho|noodle|udon|soup/i, '🍜'], [/salad/i, '🥗'], [/wing|chicken|tender/i, '🍗'], 
-  [/shrimp|prawn/i, '🍤'], [/fish|salmon|tuna|cod\b/i, '🐟'], [/pasta|spaghetti|lasagna|penne|fettuccine|mac\b/i, '🍝'],
-  [/rice|curry|bibimbap|poke/i, '🍛'], [/sandwich|\bsub\b|wrap|panini|blt/i, '🥪'], [/hot ?dog/i, '🌭'],
-  [/egg|omelet/i, '🍳'], [/pancake|waffle|french toast/i, '🧇'], [/bread|toast|bagel|croissant/i, '🥐'],
-  [/shake|smoothie|boba|milk tea/i, '🥤'], [/coffee|latte|espresso|cappuccino|americano|mocha/i, '☕'],
-  [/\btea\b|matcha|chai/i, '🍵'], [/beer|\bipa\b|lager|\bale\b|stout|pilsner/i, '🍺'],
-  [/wine|merlot|cabernet|pinot|chardonnay|sangria|prosecco|champagne|ros[eé]\b/i, '🍷'],
-  [/cocktail|margarita|martini|mojito|spritz|negroni|old fashioned/i, '🍸'], [/sake|soju|\bshot|whisk|vodka|tequila|bourbon/i, '🥃'],
-  [/coke|cola|soda|sprite|pepsi|lemonade|juice|water|drink|refill/i, '🥤'], [/ice cream|gelato|sundae/i, '🍨'],
-  [/cake|pie\b|brownie|cookie|dessert|cheesecake|churro|donut/i, '🍰'], [/discount|promo|coupon|\boff\b/i, '🏷️'],
-];
-const foodEmoji = (name) => (FOOD.find(([re]) => re.test(name)) || [0, '🍽️'])[1];
+/* ---------- grouping ---------- */
 
 // Same name + same price = one group with a quantity. Each unit is still its own row in the database.
 function groups() {
@@ -630,7 +615,7 @@ function viewHome() {
   const recent = getRecent();
   const isHostPhone = !!store.get('bs_pin') || recent.length > 0;
   const pinBox = `
-    <input id="pin" class="inp big" data-model="pin" data-enter="newBill" type="password" inputmode="text" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
+    <input id="pin" class="inp big" data-model="pin" data-enter="newBill" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
     <button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>`;
   const needPin = !store.get('bs_pin');
   return `<main class="center-screen">
@@ -678,7 +663,6 @@ function itemRow(g) {
   }
   return `<div class="row">
     <button class="row-main" data-action="editItem" data-key="${esc(g.key)}">
-      <span class="emo">${foodEmoji(g.name)}</span>
       <span class="row-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
       ${priceCol(g)}
     </button>
@@ -761,7 +745,7 @@ function claimRow(g, pid) {
   const hint = q > 1 && pid && !mineUnits && S.bill.status === 'open' ? ' · tap to take 1' : '';
   return `<div class="claim ${mineUnits ? 'on' : ''}">
     <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}">
-      <span class="check">${mineUnits ? (q > 1 ? mineUnits : '✓') : foodEmoji(g.name)}</span>
+      <span class="check">${mineUnits ? (q > 1 ? mineUnits : '✓') : ''}</span>
       <span class="claim-main">
         <span class="claim-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
         <span class="claim-who">${who.join(', ')}${hint}</span>
@@ -800,7 +784,7 @@ function hostSplit(c) {
 
 function breakdown(r) {
   return `<div class="bd">
-    ${personLines(r).map((a) => `<div class="sum"><span>${foodEmoji(a.name)} ${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`).join('') || '<div class="muted small">Nothing picked yet</div>'}
+    ${personLines(r).map((a) => `<div class="sum"><span>${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`).join('') || '<div class="muted small">Nothing picked yet</div>'}
     <div class="sum muted"><span>Tax</span><span>${money(r.tax)}</span></div>
     <div class="sum muted"><span>Tip</span><span>${money(r.tip)}</span></div>
   </div>`;

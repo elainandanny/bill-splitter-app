@@ -210,17 +210,17 @@ begin
 end $$;
 
 -- ---------- Your host PIN ----------
--- First time: replace CHANGE-ME below with your own PIN (at least 6 characters), then Run.
+-- First time: replace CHANGE-ME below with your own PIN (at least 4 characters), then Run.
 -- Running this file again later without changing it keeps your current PIN.
 do $$
 declare new_pin text := 'CHANGE-ME';
 begin
   if new_pin = 'CHANGE-ME' then
     if exists (select 1 from public.bill_admin) then return; end if;
-    raise exception 'Set your host PIN: replace CHANGE-ME at the bottom of this script with at least 6 characters, then Run again.';
+    raise exception 'Set your host PIN: replace CHANGE-ME at the bottom of this script with at least 4 characters, then Run again.';
   end if;
-  if length(new_pin) < 6 then
-    raise exception 'Host PIN must be at least 6 characters.';
+  if length(new_pin) < 4 then
+    raise exception 'Host PIN must be at least 4 characters.';
   end if;
   insert into public.bill_admin (id, create_pin) values (1, new_pin)
   on conflict (id) do update set create_pin = excluded.create_pin;
