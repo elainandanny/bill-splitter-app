@@ -401,7 +401,7 @@ async function loadSettings() {
 const venmoAppLink = (amount, note) =>
   `venmo://paycharge?txn=pay&recipients=${encodeURIComponent(pay().venmo)}&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
 const isPhone = () => /iphone|ipad|ipod|android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-const payNote = () => `${rawTitle(S.bill?.title) || 'Bill'} split`;
+const payNote = () => rawTitle(S.bill?.title) || 'Bill';
 const venmoLink = (amount, note) =>
   `https://venmo.com/u/${encodeURIComponent(pay().venmo)}?txn=pay&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
 
