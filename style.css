@@ -554,3 +554,16 @@ body.scrolled .top .title { font-size: 20px; }
 .rename-box .btn { padding: 0 14px; }
 .person-tools { justify-content: center; margin-top: 8px; }
 .person-tools .btn { flex: 0 1 auto; }
+
+/* Done state */
+.done-banner { display: flex; gap: 14px; align-items: center; background: var(--good-bg); color: var(--good); border-radius: var(--radius); padding: 16px 18px; animation: rise .5s var(--spring) both; }
+.done-ic { width: 36px; height: 36px; border-radius: 50%; background: var(--good); color: var(--card); display: grid; place-items: center; flex-shrink: 0; }
+.done-ic .ic { width: 18px; height: 18px; }
+.done-title { font-weight: 600; font-size: 16px; color: var(--text); }
+.done-sub { font-size: 13px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.card.locked .claim { opacity: .55; filter: saturate(.6); }
+.card.locked .claim.on { opacity: .8; }
+.card.locked .ic.faint { display: none; }
+.good-text { color: var(--good); display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
+.good-text .ic { width: 13px; height: 13px; }
+.btn.outline { background: var(--card); border: 1.5px solid var(--ink, var(--primary)); color: var(--ink, var(--primary)); }

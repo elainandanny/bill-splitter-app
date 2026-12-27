@@ -518,10 +518,12 @@ async function restoreItems(units, claims) {
   render();
   if (await hostRpc('bill_add_items', { p_items: units })) await restoreClaims(claims);
 }
+const meDone = () => !isHost() && !!personOf(S.meId)?.done;
 function claimPid() {
   const pid = isHost() ? ui.activePerson : S.meId;
   if (!pid) { toast('Tap a person first'); return null; }
   if (!isOpen()) { toast('This bill is finalized'); return null; }
+  if (meDone()) { toast('You’re done — tap Edit picks to change anything'); return null; }
   return pid;
 }
 async function clearPicks(pid) {
@@ -777,6 +779,7 @@ const A = {
     if (g && g.units.length > 1) {
       // Several of the same dish: open the slots so you choose which one is yours (or which to share)
       if (!isOpen()) { toast('This bill is finalized'); return; }
+      if (meDone()) { toast('You’re done — tap Edit picks to change anything'); return; }
       if (ui.expanded.has(g.key)) ui.expanded.delete(g.key); else ui.expanded.add(g.key);
       render();
       return;
@@ -812,8 +815,10 @@ const A = {
   toggleDone() {
     const me = personOf(S.meId);
     if (!me) return;
-    setPersonFlags(me.id, { done: !me.done });
-    if (!me.done) toast('Picks unlocked — tap away');
+    const done = !me.done;
+    if (done) ui.expanded.clear();
+    setPersonFlags(me.id, { done });
+    toast(done ? 'You’re all set' : 'Picks unlocked — tap away');
   },
 
   // Invite
@@ -1119,7 +1124,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
     who = names.join(', ');
   }
   const expanded = q > 1 && !g.splitAll && isOpen() && ui.expanded.has(g.key);
-  const hint = q > 1 && !g.splitAll && isOpen() && !expanded ? ' · tap to choose' : '';
+  const hint = q > 1 && !g.splitAll && isOpen() && !expanded && !meDone() ? ' · tap to choose' : '';
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
   return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
@@ -1320,28 +1325,34 @@ function viewGuest() {
   const r = c.persons[me.id];
   if (!isOpen()) return viewCheck(me, r);
   const hasPicks = S.claims.some((x) => x.person_id === me.id); // their own taps, not 'everyone' items
+  const done = !!me.done;
+  const host = S.people.find((p) => p.is_host);
   return `<header class="top"><div class="top-row">
       <div class="title">${esc(billTitle())}</div>
       ${themeBtn()}
       <button class="btn small" data-action="qr" aria-label="Show QR code">${ic('qr')} Share</button>
     </div></header>
     <main>
-      ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button><br>Tap everything you had. Shared something? Tap it too and it splits.</p>`}
-      <section class="card"><div class="list">${(() => {
+      ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
+      ${done ? `<section class="done-banner">
+        <span class="done-ic">${ic('check')}</span>
+        <div><div class="done-title">You’re all set</div><div class="done-sub">Your total shows up here once ${host ? esc(host.name) : 'the host'} finalizes. You can close this page.</div></div>
+      </section>` : ''}
+      <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
-        const coachIdx = !hasPicks ? gs.findIndex((g) => !g.splitAll) : -1;
+        const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
         return gs.map((g, i) => claimRow(g, me.id, { coach: i === coachIdx })).join('') || '<p class="empty">Waiting for the host to add items…</p>';
       })()}</div></section>
       <div class="btn-row person-tools">
-        ${hasPicks ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
+        ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
         <button class="btn ghost small" data-action="notMe">Not ${esc(me.name)}?</button>
       </div>
-      <p class="hint center">${me.done ? 'All set. You can close this page — reopen the link once the host finalizes to see your total and pay.' : 'When you’ve picked everything, tap I’m done so the host knows.'}</p>
+      ${done ? '' : '<p class="hint center">When you’ve picked everything, tap I’m done so the host knows.</p>'}
     </main>
     <footer class="bar">
-      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">incl. tax & tip</div></div>
+      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : 'incl. tax & tip'}</div></div>
       ${!hasPicks ? '<button class="btn cta" disabled>Pick your items</button>'
-        : me.done ? ctaBtn(`${ic('check')} Done · Edit`, 'toggleDone', '') : ctaBtn("I'm done", 'toggleDone')}
+        : done ? ctaBtn(`${ic('pencil')} Edit picks`, 'toggleDone', 'outline') : ctaBtn(`${ic('check')} I’m done`, 'toggleDone')}
     </footer>`;
 }
 
