@@ -155,7 +155,14 @@ function calc() {
 }
 
 function parseReceipt(text) {
-  const t = String(text).replace(/```(?:json)?/gi, '').trim();
+  const t = String(text)
+    .replace(/```(?:json)?/gi, '')
+    .replace(/[\u201C\u201D\u201E\u201F\u2033\u00AB\u00BB]/g, '"') // curly double quotes (iPhone Smart Punctuation)
+    .replace(/[\u2018\u2019\u201A\u201B\u2032]/g, "'")               // curly single quotes
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')                    // invisible zero-width characters
+    .replace(/[\u00A0\u2007\u202F]/g, ' ')                          // non-breaking spaces
+    .replace(/,\s*([}\]])/g, '$1')                                  // trailing commas
+    .trim();
   const a = t.indexOf('{');
   const z = t.lastIndexOf('}');
   if (a < 0 || z < a) throw new Error('No JSON found');
