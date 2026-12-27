@@ -13,7 +13,7 @@ const CONFIG = {
 };
 
 const RECEIPT_PROMPT = `Read this receipt photo and reply with ONLY JSON (no other text) in exactly this format:
-{"items":[{"name":"Item name","price":0.00}],"tax":0.00,"tip":0.00,"fees":0.00,"discount":0.00}
+{"items":[{"name":"Item name","price":0.00}],"subtotal":0.00,"tax":0.00,"tip":0.00,"fees":0.00,"discount":0.00,"total":0.00}
 
 Rules:
 - price = the line total for that item, in dollars.
@@ -22,7 +22,8 @@ Rules:
 - tax = total tax in dollars (0 if none).
 - tip = tip or gratuity in dollars (0 if none).
 - fees = service charges, delivery or other fees in dollars (0 if none).
-- discount = total discounts or coupons in dollars, as a positive number (0 if none).`;
+- discount = total discounts or coupons in dollars, as a positive number (0 if none).
+- subtotal and total = exactly as printed on the receipt (0 if not shown).`;
 
 /* ============================================================ */
 
@@ -44,7 +45,7 @@ const store = {
 };
 
 // Server data
-const S = { hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
+const S = { settings: null, hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
 // Screen-only state
 const ui = {
   tab: 'items', activePerson: null, openPerson: null, openOnly: false,
@@ -53,6 +54,7 @@ const ui = {
   editing: null, editName: '', editPrice: '', editQty: '1',
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
   expanded: new Set(), renaming: null, renameText: '', focusTitle: false,
+  view: 'home', dupOf: null, merging: false, hideCheck: false,
 };
 const pendingBillDeletes = new Set();
 
@@ -93,6 +95,7 @@ function normalizeHex(v) {
 function currentAccent() {
   if (ui.previewAccent) return ui.previewAccent;
   if (ui.accentLock && Date.now() < ui.accentLock.until) return ui.accentLock.hex;
+  if (HEX.test(S.settings?.accent || '')) return S.settings.accent;
   if (HEX.test(S.bill?.accent || '')) return S.bill.accent;
   const pref = store.get('bs_accent');
   return HEX.test(pref || '') ? pref : DEFAULT_ACCENT;
@@ -140,6 +143,7 @@ const ICON = {
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
+  gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   pencil: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
   eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/>',
 };
@@ -151,12 +155,13 @@ const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0;
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const money = (n) => (n < -0.004 ? '-' : '') + '$' + Math.abs(round2(n)).toFixed(2);
 const isHost = () => !!S.hostKey;
-const billTitle = (t = S.bill?.title) => (t || '').trim() || 'Untitled bill';
+const rawTitle = (t) => { const x = (t || '').trim(); return x === 'Bill' ? '' : x; };
+const billTitle = (t = S.bill?.title) => rawTitle(t) || 'Untitled bill';
 const isOpen = () => S.bill?.status === 'open';
 const personOf = (id) => S.people.find((p) => p.id === id);
 const nameOf = (id) => personOf(id)?.name || '?';
 const guestLink = () => `${location.origin}${location.pathname}?b=${S.billId}`;
-const phoneDigits = () => CONFIG.ZELLE_PHONE.replace(/\D/g, '');
+const phoneDigits = () => pay().zellePhone.replace(/\D/g, '');
 const initials = (name) => esc((String(name).trim()[0] || '?').toUpperCase());
 const needsSql = (e) => /could not find|column .* does not exist|schema cache/i.test(e?.message || '');
 
@@ -311,6 +316,17 @@ function calc() {
     r.total = t;
   }
 
+  // Exact pennies: when everything is assigned, hand leftover cents to the largest remainders
+  // so everyone's shares add up to the bill exactly.
+  const list = Object.values(persons).filter((r) => r.sub > 0);
+  if (!unassigned.length && b.rounding !== 'person' && list.length) {
+    const exact = list.map((r) => r.sub + r.tax + r.tip + r.fee - r.disc);
+    const cents = exact.map((e) => Math.floor(e * 100 + 1e-6));
+    let left = Math.round((subtotal + tax + tip + fee - disc) * 100) - cents.reduce((s, c) => s + c, 0);
+    const order = exact.map((e, i) => [e * 100 - cents[i], i]).sort((x, y) => y[0] - x[0]);
+    for (let k = 0; left > 0 && order.length; k = (k + 1) % order.length, left--) cents[order[k][1]]++;
+    list.forEach((r, i) => { const t = cents[i] / 100; r.tip += t - round2(r.sub + r.tax + r.tip + r.fee - r.disc); r.total = t; });
+  }
   const collected = Object.values(persons).reduce((s, r) => s + r.total, 0);
   const owing = Object.values(persons).filter((r) => !r.person.is_host && r.total > 0);
   const unpaid = owing.filter((r) => !r.person.paid);
@@ -360,7 +376,7 @@ function parseReceipt(text) {
       const p = obj.match(priceRe);
       if (n && p) found.push({ name: n[1].replace(/\\"/g, '"'), price: p[1] });
     }
-    j = { items: found, tax: field('tax'), tip: field('tip'), fees: field('fees'), discount: field('discount') };
+    j = { items: found, tax: field('tax'), tip: field('tip'), fees: field('fees'), discount: field('discount'), subtotal: field('subtotal'), total: field('total') };
   }
 
   const clean = (v) => round2(num(String(v ?? '').replace(/[$,\s]/g, '')));
@@ -368,12 +384,22 @@ function parseReceipt(text) {
     .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: clean(x.price) }))
     .filter((x) => x.name && x.price !== 0);
   if (!items.length) throw new Error('No items found');
-  return { items, tax: clean(j.tax), tip: clean(j.tip), fees: clean(j.fees ?? j.fee), discount: Math.abs(clean(j.discount)) };
+  return { items, tax: clean(j.tax), tip: clean(j.tip), fees: clean(j.fees ?? j.fee), discount: Math.abs(clean(j.discount)), subtotal: clean(j.subtotal), total: clean(j.total) };
 }
 
-const payNote = () => `${(S.bill?.title || '').trim() || 'Bill'} split`;
+const pay = () => ({
+  venmo: (S.settings?.venmo_user || CONFIG.VENMO_USER || '').trim(),
+  zelleName: (S.settings?.zelle_name || CONFIG.ZELLE_NAME || '').trim(),
+  zellePhone: (S.settings?.zelle_phone || CONFIG.ZELLE_PHONE || '').trim(),
+});
+async function loadSettings() {
+  if (!sb) return;
+  const { data, error } = await sb.from('bill_settings').select('*').eq('id', 1).maybeSingle();
+  if (!error && data) { S.settings = data; render(); }
+}
+const payNote = () => `${rawTitle(S.bill?.title) || 'Bill'} split`;
 const venmoLink = (amount, note) =>
-  `https://venmo.com/u/${encodeURIComponent(CONFIG.VENMO_USER)}?txn=pay&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
+  `https://venmo.com/u/${encodeURIComponent(pay().venmo)}?txn=pay&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
 
 /* ---------- data ---------- */
 async function load() {
@@ -460,8 +486,16 @@ async function saveAccent(hex) {
   ui.previewAccent = null; ui.accentHex = '';
   ui.accentLock = { hex: h, until: Date.now() + 6000 };
   store.set('bs_accent', h);
-  if (S.bill && isHost()) await updateBill({ accent: h });
-  else render();
+  if (S.settings) S.settings.accent = h;
+  render();
+  await saveSettings({ accent: h });
+}
+async function saveSettings(patch) {
+  const pin = store.get('bs_pin');
+  if (!pin) return;
+  S.settings = { ...(S.settings || {}), ...patch };
+  const { error } = await sb.rpc('bill_save_settings', { p_pin: pin, p_patch: patch });
+  if (error) showErr(error);
 }
 async function updateBill(patch) {
   Object.assign(S.bill, patch);
@@ -493,10 +527,21 @@ async function setPersonFlags(pid, patch) {
 async function addClaim(itemId, pid) {
   const g = groups().find((x) => x.units.some((u) => u.id === itemId));
   if (g) ui.flash = { attr: 'row', key: g.key };
+  if (S.claims.some((c) => c.item_id === itemId && c.person_id === pid)) { render(); return; }
   S.claims.push({ bill_id: S.billId, item_id: itemId, person_id: pid });
   render();
   const { error } = await sb.from('bill_claims').insert({ bill_id: S.billId, item_id: itemId, person_id: pid });
   if (error) { showErr(error); refreshSoon(); }
+}
+// Takes an open unit of a dish through the server (one phone at a time). Falls back to a plain claim before the latest SQL.
+async function takeUnit(g, preferId, pid, exact = false) {
+  const order = [preferId, ...g.units.map((u) => u.id).filter((id) => id !== preferId)];
+  const { data, error } = await sb.rpc('bill_take_unit', { p_bill: S.billId, p_units: exact ? [preferId] : order, p_person: pid });
+  if (error) { if (needsSql(error)) return addClaim(preferId, pid); showErr(error); refreshSoon(); return; }
+  if (!data) { toast('Someone just took that one — tap a name to split it'); refreshSoon(); return; }
+  ui.flash = { attr: 'row', key: g.key };
+  if (!S.claims.some((c) => c.item_id === data && c.person_id === pid)) S.claims.push({ bill_id: S.billId, item_id: data, person_id: pid });
+  render();
 }
 async function removeClaim(itemId, pid) {
   S.claims = S.claims.filter((c) => !(c.item_id === itemId && c.person_id === pid));
@@ -698,6 +743,13 @@ const A = {
     if (!h) { toast('Use a hex code like #2f5d50'); return; }
     saveAccent(h);
   },
+  openSettings() { ui.view = 'settings'; render(); window.scrollTo(0, 0); },
+  closeSettings() { ui.view = 'home'; render(); },
+  setTheme(d) {
+    if (d.theme === 'auto') store.del('bs_theme'); else store.set('bs_theme', d.theme);
+    applyTheme(); applyAccent(); render();
+  },
+  hideCheck() { ui.hideCheck = true; render(); },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
     applyTheme(); applyAccent(); render();
@@ -736,6 +788,7 @@ const A = {
     if (r.tip > 0) Object.assign(patch, { tip_type: 'dollar', tip_value: r.tip });
     if (r.fees > 0) Object.assign(patch, { fee_type: 'dollar', fee_value: r.fees });
     if (r.discount > 0) Object.assign(patch, { disc_type: 'dollar', disc_value: r.discount });
+    if (r.subtotal > 0 || r.total > 0) { store.set('bs_check_' + S.billId, JSON.stringify({ subtotal: r.subtotal, total: r.total, tip: r.tip })); ui.hideCheck = false; }
     if (Object.keys(patch).length) await updateBill(patch);
   },
 
@@ -786,7 +839,7 @@ const A = {
       const pid = isHost() ? ui.activePerson : S.meId;
       const mine = pid && g.units.some((u) => claimersOf(u.id).includes(pid));
       const open = g.units.find((u) => !claimersOf(u.id).length);
-      if (pid && !mine && open) return addClaim(open.id, pid);
+      if (pid && !mine && open) return takeUnit(g, open.id, pid);
       render();
       return;
     }
@@ -798,7 +851,13 @@ const A = {
   async slot(d) {
     const pid = claimPid();
     if (!pid) return;
-    return claimersOf(d.id).includes(pid) ? removeClaim(d.id, pid) : addClaim(d.id, pid);
+    if (claimersOf(d.id).includes(pid)) return removeClaim(d.id, pid);
+    // Open slot: ask the server so two phones can't take the same one; taken slot: join it (split)
+    if (!claimersOf(d.id).length) {
+      const g = groups().find((x) => x.units.some((u) => u.id === d.id));
+      if (g) return takeUnit(g, d.id, pid, true);
+    }
+    return addClaim(d.id, pid);
   },
   async plus(d) {
     const pid = claimPid();
@@ -869,7 +928,7 @@ const A = {
       extras.join(' · '),
       '',
       `Venmo: ${venmoLink(r.total, payNote())}`,
-      `Zelle: ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
+      `Zelle: ${pay().zelleName} ${pay().zellePhone}`,
       '',
       `Your check: ${guestLink()}`,
     ].join('\n');
@@ -883,7 +942,7 @@ const A = {
       first ? `Totals are in for ${billTitle()}:` : `Quick reminder for ${billTitle()}:`,
       ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}: ${venmoLink(r.total, payNote())}`),
       '',
-      `Or Zelle ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
+      `Or Zelle ${pay().zelleName} ${pay().zellePhone}`,
       `Details: ${guestLink()}`,
     ].join('\n');
     share({ text });
@@ -897,9 +956,12 @@ const A = {
   reopen() { updateBill({ status: 'open' }); },
 
   // Guest
-  async join() {
+  async join(d) {
     const name = ui.joinName.trim();
     if (!name) { toast('Type your name'); return; }
+    const twin = S.people.find((p) => p.name.trim().toLowerCase() === name.toLowerCase());
+    if (twin && !d?.force) { ui.dupOf = twin.id; render(); return; }
+    ui.dupOf = null;
     const p = await addPerson(name);
     if (p) { S.meId = p.id; store.set('bs_me_' + S.billId, p.id); ui.joinName = ''; render(); }
   },
@@ -921,6 +983,27 @@ const A = {
     if (p.is_host && isHost()) store.set('bs_host_name', name);
     if (name !== p.name) await setPersonFlags(p.id, { name });
     else render();
+  },
+  joinAnyway() { return A.join({ force: true }); },
+  mergeStart() { ui.merging = !ui.merging; render(); },
+  async mergeInto(d) {
+    const from = personOf(ui.activePerson);
+    const to = personOf(d.id);
+    if (!from || !to || from.id === to.id) return;
+    ui.merging = false;
+    // Move picks over (skipping ones they already have), then remove the duplicate
+    const have = new Set(S.claims.filter((c) => c.person_id === to.id).map((c) => c.item_id));
+    const moves = S.claims.filter((c) => c.person_id === from.id && !have.has(c.item_id)).map((c) => ({ bill_id: S.billId, item_id: c.item_id, person_id: to.id }));
+    if (moves.length) {
+      const { error } = await sb.from('bill_claims').insert(moves);
+      if (error) { showErr(error); return; }
+    }
+    S.claims = S.claims.filter((c) => c.person_id !== from.id).concat(moves);
+    S.people = S.people.filter((p) => p.id !== from.id);
+    ui.activePerson = to.id;
+    render();
+    await hostRpc('bill_remove_person', { p_person: from.id });
+    toast(`Merged into ${to.name}`);
   },
   pickMe(d) { S.meId = d.id; store.set('bs_me_' + S.billId, d.id); render(); },
   notMe() { S.meId = null; store.del('bs_me_' + S.billId); render(); },
@@ -965,7 +1048,38 @@ function homeBills() {
 
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
 
-function corner() { return `<div class="corner">${themeBtn()}</div>`; }
+function corner(extra = '') { return `<div class="corner">${extra}${themeBtn()}</div>`; }
+
+function viewSettings() {
+  const p = pay();
+  const theme = store.get('bs_theme') || 'auto';
+  return `<header class="top"><div class="top-row">
+      <button class="icon-btn back" data-action="closeSettings" aria-label="Back">${ic('back')}</button>
+      <div class="title">Settings</div>
+    </div></header>
+    <main>
+      <section class="card">
+        <h2>Payments</h2>
+        <p class="muted small" style="margin:-6px 0 14px">Friends see these on their final total.</p>
+        <label class="lbl" for="set_venmo">Venmo username</label>
+        <div class="prefix-inp"><span>venmo.com/u/</span><input id="set_venmo" class="inp" data-gset="venmo_user" value="${esc(p.venmo)}" autocapitalize="off" autocomplete="off" spellcheck="false" maxlength="40" data-enter="blur"></div>
+        <label class="lbl" for="set_zname" style="margin-top:14px">Zelle name</label>
+        <input id="set_zname" class="inp" data-gset="zelle_name" value="${esc(p.zelleName)}" maxlength="60" data-enter="blur">
+        <label class="lbl" for="set_zphone" style="margin-top:14px">Zelle phone or email</label>
+        <input id="set_zphone" class="inp" data-gset="zelle_phone" value="${esc(p.zellePhone)}" maxlength="40" data-enter="blur">
+      </section>
+      <section class="card">
+        <h2>Your name</h2>
+        <input id="set_name" class="inp" data-hostname="1" value="${esc(store.get('bs_host_name') || '')}" placeholder="Your name" maxlength="40" data-enter="blur">
+        <p class="muted small field-hint">Used when you start a new bill.</p>
+      </section>
+      ${accentCard()}
+      <section class="card">
+        <h2>Appearance</h2>
+        <div class="toggle wide">${['auto', 'light', 'dark'].map((t) => `<button class="${theme === t ? 'on' : ''}" data-action="setTheme" data-theme="${t}">${{ auto: 'Match phone', light: 'Light', dark: 'Dark' }[t]}</button>`).join('')}</div>
+      </section>
+    </main>`;
+}
 
 function viewHome() {
   const hasPin = !!store.get('bs_pin');
@@ -976,7 +1090,7 @@ function viewHome() {
   const pinBox = `
     <input id="pin" class="inp big" data-model="pin" data-enter="unlock" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
     <button class="btn primary full big" data-action="unlock" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Unlock'}</button>`;
-  return `${corner()}<main class="center-screen">
+  return `${corner(hasPin ? `<button class="icon-btn theme-btn" data-action="openSettings" aria-label="Settings">${ic('gear')}</button>` : '')}<main class="center-screen">
     <div class="card hero home-hero">
       ${ic('receipt', 'hero-ic')}
       <h1>Split it.</h1>
@@ -991,7 +1105,7 @@ function viewHome() {
     </div>
     ${bills.length && (hasPin || !ui.showPin) ? `<section class="card"><h2>Your bills</h2><div class="list">
       ${bills.map((r) => `<div class="row" data-bill="${esc(r.id)}">
-        <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name ${(r.title || '').trim() ? '' : 'muted'}">${esc(billTitle(r.title))}${r.final ? ' <span class="muted small">· finalized</span>' : ''}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
+        <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name ${rawTitle(r.title) ? '' : 'muted'}">${esc(billTitle(r.title))}${r.final ? ' <span class="muted small">· finalized</span>' : ''}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
         <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(billTitle(r.title))}">${ic('trash')}</button>
       </div>`).join('')}
     </div></section>` : ''}
@@ -1047,13 +1161,34 @@ function moneyField(id, label, typeKey, valueKey, amount, hint = '', extra = '')
   </div>`;
 }
 
+// Compares what's entered against the receipt's own printed subtotal/total
+function receiptCheck(c) {
+  let rc = null;
+  try { rc = JSON.parse(store.get('bs_check_' + S.billId) || 'null'); } catch { rc = null; }
+  if (!rc || ui.hideCheck) return '';
+  const issues = [];
+  if (rc.subtotal > 0 && Math.abs(c.subtotal - rc.subtotal) > 0.009) {
+    issues.push(`Items add up to <b>${money(c.subtotal)}</b>, but the receipt's subtotal is <b>${money(rc.subtotal)}</b> (${c.subtotal < rc.subtotal ? 'missing' : 'extra'} ${money(Math.abs(rc.subtotal - c.subtotal))}).`);
+  }
+  if (rc.total > 0 && !issues.length) {
+    const printed = c.subtotal + c.tax + c.fee - c.disc + (rc.tip > 0 ? c.tip : 0);
+    if (Math.abs(printed - rc.total) > 0.009) {
+      issues.push(`With tax and fees this comes to <b>${money(printed)}</b>, but the receipt's total is <b>${money(rc.total)}</b>.`);
+    }
+  }
+  if (!issues.length) {
+    return `<div class="check-ok">${ic('check')}<span>Matches the receipt${rc.subtotal > 0 ? ` (${money(rc.subtotal)} subtotal)` : ''}</span><button class="icon-btn" data-action="hideCheck" aria-label="Hide">${ic('x')}</button></div>`;
+  }
+  return `<div class="alert check-warn"><div><b>Double-check the receipt.</b> ${issues.join(' ')} A line may have been missed or misread — tap an item to fix it.</div><button class="icon-btn" data-action="hideCheck" aria-label="Hide">${ic('x')}</button></div>`;
+}
+
 function hostItems(c) {
   const b = S.bill;
   const gs = groups();
   return `${finalBanner()}
   <section class="card">
     <label class="lbl" for="title">Bill name</label>
-    <input id="title" class="inp" data-setting="title" data-enter="blur" value="${esc(b.title || '')}" placeholder="e.g. Sushi Friday" maxlength="60">
+    <input id="title" class="inp" data-setting="title" data-enter="blur" value="${esc(rawTitle(b.title))}" placeholder="e.g. Sushi Friday" maxlength="60">
   </section>
 
   <section class="card">
@@ -1073,6 +1208,7 @@ function hostItems(c) {
 
   <section class="card">
     <h2>Items${S.items.length ? ` · ${S.items.length}` : ''}</h2>
+    ${receiptCheck(c)}
     <div class="list">${gs.map(itemRow).join('') || '<p class="empty">No items yet. Scan the receipt or add them below.</p>'}</div>
     <div class="add-row">
       <input id="draftName" class="inp" data-model="draftName" data-enter="addItem" placeholder="Item" value="${esc(ui.draftName)}" maxlength="80">
@@ -1096,9 +1232,7 @@ function hostItems(c) {
     </label>
     ${!c.fee && !c.disc && b.rounding !== 'person' ? '<button class="btn ghost full small" data-action="toggleMore">Fewer options</button>' : ''}` : `
     <button class="btn ghost full small more-btn" data-action="toggleMore">${ic('plus')} Fees, discount & rounding</button>`}
-  </section>
-
-  ${accentCard()}`;
+  </section>`;
 }
 
 function accentCard() {
@@ -1179,8 +1313,12 @@ function hostSplit(c) {
     <p class="hint">${active ? `Tap everything <b>${esc(nameOf(active))}</b> had.` : 'Tap a person, then tap their items. A check means they’re done picking.'}</p>
     ${active ? (ui.renaming === active ? renameBox() : `<div class="btn-row person-tools">
       <button class="btn ghost small" data-action="renameStart" data-id="${active}">${ic('pencil')} Edit name</button>
+      ${S.people.length > 1 ? `<button class="btn ghost small" data-action="mergeStart">${ic('users')} Merge</button>` : ''}
       ${S.claims.some((x) => x.person_id === active) ? `<button class="btn ghost small" data-action="resetPerson">${ic('undo')} Clear picks</button>` : ''}
     </div>`) : ''}
+    ${active && ui.merging ? `<div class="merge-box"><p class="muted small">Joined twice? Merge <b>${esc(nameOf(active))}</b> into:</p>
+      <div class="chips wrap">${S.people.filter((p) => p.id !== active).map((p) => `<button class="chip" data-action="mergeInto" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div></div>` : ''}
+    ${(() => { const names = S.people.map((p) => p.name.trim().toLowerCase()); const dup = names.find((n, i) => names.indexOf(n) !== i); return dup ? `<p class="alert small-alert">Two people are named “${esc(S.people.find((p) => p.name.trim().toLowerCase() === dup).name)}”. If it's the same person, select one and tap Merge.</p>` : ''; })()}
   </section>
   <section class="card">
     <div class="card-title-row">
@@ -1299,7 +1437,11 @@ function viewJoin() {
     <h1>${esc(billTitle())}</h1>
     ${open ? `<p class="muted">Pop in your name, then tap what you had.</p>
       <input id="joinName" class="inp big" data-model="joinName" data-enter="join" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.joinName)}">
-      <button class="btn primary full big" data-action="join">Continue</button>` : '<p class="muted">This bill is finalized.</p>'}
+      ${ui.dupOf && personOf(ui.dupOf) ? `<div class="dup-box">
+        <p>There's already a <b>${esc(personOf(ui.dupOf).name)}</b> on this bill. Is that you?</p>
+        <button class="btn primary full" data-action="pickMe" data-id="${ui.dupOf}">Yes, that's me</button>
+        <button class="btn full" data-action="joinAnyway">No, I'm someone else</button>
+      </div>` : '<button class="btn primary full big" data-action="join">Continue</button>'}` : '<p class="muted">This bill is finalized.</p>'}
     ${others.length ? `<p class="muted small">${open ? 'Already added? Tap your name:' : 'Tap your name to see your total:'}</p>
       <div class="chips wrap center">${others.map((p) => `<button class="chip" data-action="pickMe" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
   </div></main>`;
@@ -1318,8 +1460,8 @@ function viewCheck(me, r) {
       <button class="btn ghost full small" data-action="iPaid">Mark as unpaid</button>` : `
       <a class="btn venmo full big" href="${esc(venmoLink(amt, payNote()))}">Pay ${money(amt)} with Venmo</a>
       <div class="zelle">
-        <div class="zelle-head">Or Zelle <b>${esc(CONFIG.ZELLE_NAME)}</b></div>
-        <button class="copy-row" data-action="copyText" data-text="${phoneDigits()}" data-msg="Phone number copied"><span>${esc(CONFIG.ZELLE_PHONE)}</span><span class="copy">Copy</span></button>
+        <div class="zelle-head">Or Zelle <b>${esc(pay().zelleName)}</b></div>
+        <button class="copy-row" data-action="copyText" data-text="${phoneDigits()}" data-msg="Phone number copied"><span>${esc(pay().zellePhone)}</span><span class="copy">Copy</span></button>
         <button class="copy-row" data-action="copyText" data-text="${amt.toFixed(2)}" data-msg="Amount copied"><span>${money(amt)}</span><span class="copy">Copy</span></button>
         <p class="muted small">Open your bank app → Zelle → paste.</p>
       </div>
@@ -1454,7 +1596,7 @@ const prevNums = {};
 
 function screenKey() {
   if (!configured) return 'setup';
-  if (!S.billId) return 'home';
+  if (!S.billId) return ui.view === 'settings' ? 'settings' : 'home';
   if (S.error) return 'error';
   if (!S.bill) return 'loading';
   if (isHost()) return 'host-' + ui.tab;
@@ -1475,7 +1617,7 @@ function render() {
   if (S.bill) checkAutoFinalize(); // decide the countdown before drawing it
   let html;
   if (!configured) html = viewSetup();
-  else if (!S.billId) html = viewHome();
+  else if (!S.billId) html = ui.view === 'settings' && store.get('bs_pin') ? viewSettings() : viewHome();
   else if (S.error === 'notfound') html = viewMessage('Bill not found', 'This bill was deleted, or the link is old — bills delete themselves after 30 days.');
   else if (S.error) html = viewMessage("Couldn't load", 'Check your connection and try again.');
   else if (!S.bill) html = viewLoading();
@@ -1649,6 +1791,19 @@ document.addEventListener('input', (e) => {
   if (m) ui[m] = e.target.value;
 });
 document.addEventListener('change', (e) => {
+  const gk = e.target.dataset?.gset;
+  if (gk) {
+    let v = e.target.value.trim();
+    if (gk === 'venmo_user') v = v.replace(/^https?:\/\/(www\.)?venmo\.com\/(u\/)?/i, '').replace(/^@/, '').replace(/[/?#].*$/, '');
+    e.target.value = v;
+    saveSettings({ [gk]: v }).then(() => toast('Saved'));
+    return;
+  }
+  if (e.target.dataset?.hostname) {
+    const v = e.target.value.trim();
+    if (v) { store.set('bs_host_name', v); toast('Saved'); }
+    return;
+  }
   if (e.target.id === 'accentPicker') {
     const h = normalizeHex(e.target.value);
     e.target.blur();
@@ -1704,4 +1859,5 @@ function start() {
 }
 window.addEventListener('popstate', start);
 applyTheme();
+loadSettings();
 start();

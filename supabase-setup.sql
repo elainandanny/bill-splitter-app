@@ -298,11 +298,67 @@ end $$;
 grant execute on function public.bill_try_finalize(text) to anon, authenticated;
 revoke execute on function public.bill_auto_finalize_all() from anon, authenticated, public;
 
+-- ---------- Added in v4: settings, safe slot claiming ----------
+-- Host settings everyone can read (payment info and accent color); only the PIN can change them.
+create table if not exists public.bill_settings (
+  id           int primary key default 1 check (id = 1),
+  venmo_user   text not null default '',
+  zelle_name   text not null default '',
+  zelle_phone  text not null default '',
+  accent       text check (accent ~ '^#[0-9a-fA-F]{6}$')
+);
+insert into public.bill_settings (id, venmo_user, zelle_name, zelle_phone)
+values (1, 'theDannyLin', 'Elaina Lei', '(917) 667-5727')
+on conflict (id) do nothing;
+alter table public.bill_settings enable row level security;
+drop policy if exists bill_settings_read on public.bill_settings;
+create policy bill_settings_read on public.bill_settings for select to anon, authenticated using (true);
+revoke insert, update, delete on public.bill_settings from anon, authenticated;
+grant select on public.bill_settings to anon, authenticated;
+
+create or replace function public.bill_save_settings(p_pin text, p_patch jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from bill_admin where id = 1 and create_pin = p_pin) then
+    raise exception 'Wrong host PIN';
+  end if;
+  update bill_settings set
+    venmo_user  = coalesce(left(p_patch->>'venmo_user', 40), venmo_user),
+    zelle_name  = coalesce(left(p_patch->>'zelle_name', 60), zelle_name),
+    zelle_phone = coalesce(left(p_patch->>'zelle_phone', 40), zelle_phone),
+    accent      = coalesce(p_patch->>'accent', accent)
+  where id = 1;
+end $$;
+
+-- Hands out an open unit of a dish one phone at a time, so two people can't grab the same one.
+-- p_units is the dish's units in order of preference; returns the unit taken, or null if none are open.
+create or replace function public.bill_take_unit(p_bill text, p_units uuid[], p_person uuid) returns uuid
+language plpgsql security definer set search_path = public as $$
+declare u uuid;
+begin
+  if not bill_is_open(p_bill) then raise exception 'This bill is finalized'; end if;
+  if not exists (select 1 from bill_people where id = p_person and bill_id = p_bill) then
+    raise exception 'Unknown person';
+  end if;
+  perform 1 from bill_items where bill_id = p_bill and id = any(p_units) order by id for update;
+  select i.id into u
+  from unnest(p_units) with ordinality as t(id, ord)
+  join bill_items i on i.id = t.id and i.bill_id = p_bill
+  where not exists (select 1 from bill_claims c where c.item_id = i.id)
+  order by t.ord limit 1;
+  if u is null then return null; end if;
+  insert into bill_claims (bill_id, item_id, person_id) values (p_bill, u, p_person) on conflict do nothing;
+  return u;
+end $$;
+
+grant execute on function public.bill_save_settings(text, jsonb) to anon, authenticated;
+grant execute on function public.bill_take_unit(text, uuid[], uuid) to anon, authenticated;
+
 -- ---------- Live updates ----------
 do $$
 declare t text;
 begin
-  foreach t in array array['bill_bills','bill_items','bill_people','bill_claims'] loop
+  foreach t in array array['bill_bills','bill_items','bill_people','bill_claims','bill_settings'] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
     exception when duplicate_object then null;
