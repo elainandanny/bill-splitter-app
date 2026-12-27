@@ -264,7 +264,7 @@ create trigger bill_touch_claims after insert or update or delete on public.bill
 create trigger bill_touch_people after insert or update or delete on public.bill_people for each row execute function public.bill_touch();
 create trigger bill_touch_items  after insert or update or delete on public.bill_items  for each row execute function public.bill_touch();
 
--- Finalizes only when every item is picked, every friend is done, and nothing changed for 60 seconds.
+-- Finalizes only when every item is picked, every friend is done, and nothing changed for 30 seconds.
 -- Returns 0 = finalized, >0 = seconds still to wait, -1 = not ready.
 create or replace function public.bill_try_finalize(p_bill text) returns int
 language plpgsql security definer set search_path = public as $$
@@ -277,7 +277,7 @@ begin
              and not exists (select 1 from bill_claims c where c.item_id = i.id)) then return -1; end if;
   if not exists (select 1 from bill_people where bill_id = p_bill and not is_host) then return -1; end if;
   if exists (select 1 from bill_people where bill_id = p_bill and not is_host and not done) then return -1; end if;
-  wait := 60 - floor(extract(epoch from (now() - b.last_activity)))::int;
+  wait := 30 - floor(extract(epoch from (now() - b.last_activity)))::int;
   if wait > 0 then return wait; end if;
   update bill_bills set status = 'final' where id = p_bill;
   return 0;
@@ -289,7 +289,7 @@ language plpgsql security definer set search_path = public as $$
 declare r record;
 begin
   for r in select id from bill_bills
-           where status = 'open' and last_activity < now() - interval '60 seconds' and last_activity > now() - interval '1 day'
+           where status = 'open' and last_activity < now() - interval '30 seconds' and last_activity > now() - interval '1 day'
   loop
     perform bill_try_finalize(r.id);
   end loop;

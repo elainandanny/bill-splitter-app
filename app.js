@@ -391,7 +391,6 @@ async function load() {
   if (!b.data) { S.error = 'notfound'; S.bill = null; render(); return; }
   const wasOpen = S.bill && S.bill.status === 'open';
   S.bill = b.data;
-  if (wasOpen && S.bill.status === 'final' && !isHost()) setTimeout(payAlert, 50);
   S.items = (i.data || []).map((x) => ({ ...x, price: num(x.price) }));
   S.people = (p.data || []).sort((x, y) => (y.is_host ? 1 : 0) - (x.is_host ? 1 : 0));
   S.claims = c.data || [];
@@ -699,11 +698,6 @@ const A = {
     if (!h) { toast('Use a hex code like #2f5d50'); return; }
     saveAccent(h);
   },
-  async askNotify() {
-    try { await Notification.requestPermission(); } catch { /* ignore */ }
-    toast(Notification.permission === 'granted' ? 'We’ll ping you when it’s time to pay' : 'No problem — keep this page open');
-    render();
-  },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
     applyTheme(); applyAccent(); render();
@@ -784,10 +778,15 @@ const A = {
     const g = groupByKey(d.key);
     if (g?.splitAll) { toast('This one is split with everyone'); return; }
     if (g && g.units.length > 1) {
-      // Several of the same dish: open the slots so you choose which one is yours (or which to share)
+      // Several of the same dish: take an open one right away; the slots then let you split instead
       if (!isOpen()) { toast('This bill is finalized'); return; }
       if (meDone()) { toast('You’re done — tap Edit picks to change anything'); return; }
-      if (ui.expanded.has(g.key)) ui.expanded.delete(g.key); else ui.expanded.add(g.key);
+      if (ui.expanded.has(g.key)) { ui.expanded.delete(g.key); render(); return; }
+      ui.expanded.add(g.key);
+      const pid = isHost() ? ui.activePerson : S.meId;
+      const mine = pid && g.units.some((u) => claimersOf(u.id).includes(pid));
+      const open = g.units.find((u) => !claimersOf(u.id).length);
+      if (pid && !mine && open) return addClaim(open.id, pid);
       render();
       return;
     }
@@ -1133,7 +1132,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
     who = names.join(', ');
   }
   const expanded = q > 1 && !g.splitAll && isOpen() && ui.expanded.has(g.key);
-  const hint = q > 1 && !g.splitAll && isOpen() && !expanded && !meDone() ? ' · tap to choose' : '';
+  const hint = q > 1 && !g.splitAll && isOpen() && !expanded && !meDone() && !mineUnits ? (open ? ' · tap to add' : ' · tap to split') : '';
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
   return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
@@ -1154,7 +1153,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
         const names = ids.map((id) => (id === pid ? (pid === S.meId ? 'You' : esc(nameOf(id))) : esc(nameOf(id)))).join(' + ');
         return `<button class="slot ${mine ? 'on' : ''} ${ids.length ? '' : 'open'}" data-action="slot" data-id="${u.id}"><span class="slot-n">${i + 1}</span><span class="slot-who">${names || 'Open'}</span></button>`;
       }).join('')}
-      <p class="slot-hint">Tap the one you had. Tap one someone else has to split it with them.</p>
+      <p class="slot-hint">${mineUnits ? 'Split one with someone? Tap their name instead.' : 'Tap an open one, or tap a name to split with them.'}</p>
     </div>` : expanded ? '<div class="slots"><p class="slot-hint">Tap a person above first.</p></div>' : ''}
   </div>`;
 }
@@ -1347,8 +1346,7 @@ function viewGuest() {
       ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
       ${autoBanner() || (done ? `<section class="done-banner">
         <span class="done-ic">${ic('check')}</span>
-        <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div>
-        ${canNotify() && Notification.permission === 'default' ? `<button class="btn small notify-btn" data-action="askNotify">${ic('bell')} Ping me when it’s time to pay</button>` : ''}</div>
+        <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div></div>
       </section>` : '')}
       <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
@@ -1369,7 +1367,7 @@ function viewGuest() {
 }
 
 /* ---------- auto-finalize ---------- */
-const AUTO_MS = 60000;
+const AUTO_MS = 30000;
 const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 let autoSig = '';
 let autoTimer = null;
@@ -1428,46 +1426,9 @@ function autoBanner() {
   </section>`;
 }
 
-/* ---------- alerts when it's time to pay ---------- */
-let swReg = null;
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then((r) => { swReg = r; }).catch(() => {});
-const canNotify = () => 'Notification' in window && !!navigator.serviceWorker;
-function chime() {
-  try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    [[880, 0], [1320, 0.16]].forEach(([f, t]) => {
-      const o = ctx.createOscillator(); const g = ctx.createGain();
-      o.frequency.value = f; o.type = 'sine';
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
-      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.35);
-      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.4);
-    });
-  } catch { /* sound not allowed */ }
-}
-let titleTimer = null;
-function payAlert() {
-  const me = personOf(S.meId);
-  if (!me) return;
-  const amt = calc().persons[me.id]?.total || 0;
-  chime();
-  navigator.vibrate?.([90, 60, 160]);
-  // Flash the tab title until they look at it
-  const base = document.title;
-  let on = false;
-  clearInterval(titleTimer);
-  titleTimer = setInterval(() => { document.title = (on = !on) ? `Time to pay ${money(amt)}` : base; }, 1000);
-  const stop = () => { if (!document.hidden) { clearInterval(titleTimer); document.title = base; document.removeEventListener('visibilitychange', stop); } };
-  document.addEventListener('visibilitychange', stop);
-  setTimeout(stop, 50);
-  // A real notification where the phone allows it (Android, or installed to the Home Screen)
-  if (canNotify() && Notification.permission === 'granted' && document.hidden && swReg) {
-    swReg.showNotification('Time to pay', {
-      body: `Your share of ${billTitle()} is ${money(amt)}. Tap to pay.`,
-      tag: 'bill-' + S.billId, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: { url: location.href },
-    }).catch(() => {});
-  }
-}
+// (Old builds registered a service worker for notifications; remove it.)
+navigator.serviceWorker?.getRegistrations?.().then((rs) => rs.forEach((r) => r.unregister())).catch(() => {});
+
 function afterFinalize(auto) {
   toast(auto ? 'Everyone was done, so totals went out' : 'Sent! Everyone sees their total');
 }
