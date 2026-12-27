@@ -323,3 +323,116 @@ button.pill { cursor: pointer; }
 #undo button .ic { width: 15px; height: 15px; }
 .stepper-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .link-btn { white-space: nowrap; }
+
+/* ================= Motion ================= */
+:root {
+  --spring: cubic-bezier(.34, 1.56, .64, 1);
+  --ease-out: cubic-bezier(.22, 1, .36, 1);
+  --ease-ios: cubic-bezier(.32, .72, 0, 1);
+  --shadow: 0 1px 2px rgba(34, 33, 31, .04), 0 14px 34px -20px rgba(34, 33, 31, .22);
+}
+
+/* Depth */
+.card { transition: transform .35s var(--ease-out), box-shadow .35s var(--ease-out); }
+.btn.primary { box-shadow: 0 1px 0 rgba(255, 255, 255, .08) inset, 0 10px 24px -14px rgba(34, 33, 31, .55); }
+.btn, .claim-tap, .row-main, .chip, .person > button, .pill, .copy-row, .everyone, .stepper button, .icon-btn, .seg button, .toggle button {
+  transition: transform .45s var(--spring), background-color .25s, color .25s, border-color .25s, box-shadow .25s, opacity .2s;
+}
+.btn:active, .chip:active, .pill:active, .copy-row:active { transform: scale(.95); transition-duration: .12s; }
+.claim-tap:active, .row-main:active { transform: scale(.975); transition-duration: .12s; }
+.icon-btn:active, .stepper button:active, .everyone:active { transform: scale(.88); transition-duration: .12s; }
+.claim { transition: border-color .3s, box-shadow .35s var(--ease-out), transform .45s var(--spring); }
+.claim.on { box-shadow: 0 10px 28px -18px rgba(34, 33, 31, .35); }
+
+/* Screen entry: cards rise in one after another */
+@keyframes rise { from { opacity: 0; transform: translateY(18px) scale(.985); } }
+@keyframes fadeUp { from { opacity: 0; transform: translateY(10px); } }
+@keyframes barUp { from { transform: translate(-50%, 100%); } }
+#app.enter main > * { animation: rise .6s var(--ease-out) both; }
+#app.enter main > *:nth-child(2) { animation-delay: .06s; }
+#app.enter main > *:nth-child(3) { animation-delay: .12s; }
+#app.enter main > *:nth-child(4) { animation-delay: .18s; }
+#app.enter main > *:nth-child(5) { animation-delay: .24s; }
+#app.enter main > *:nth-child(n+6) { animation-delay: .3s; }
+#app.enter .list > * { animation: fadeUp .5s var(--ease-out) both; }
+#app.enter .list > *:nth-child(1) { animation-delay: .14s; }
+#app.enter .list > *:nth-child(2) { animation-delay: .18s; }
+#app.enter .list > *:nth-child(3) { animation-delay: .22s; }
+#app.enter .list > *:nth-child(4) { animation-delay: .26s; }
+#app.enter .list > *:nth-child(5) { animation-delay: .30s; }
+#app.enter .list > *:nth-child(6) { animation-delay: .34s; }
+#app.enter .list > *:nth-child(n+7) { animation-delay: .38s; }
+#app.enter .bar { animation: barUp .55s var(--ease-ios) both .1s; }
+#app.enter .hero-ic { animation: iconIn .8s var(--spring) both .1s; }
+@keyframes iconIn { from { opacity: 0; transform: translateY(8px) scale(.6) rotate(-8deg); } }
+
+/* Tab slides (View Transitions) */
+.top { view-transition-name: top; }
+.bar { view-transition-name: bar; }
+.seg { position: relative; isolation: isolate; }
+.seg button { position: relative; z-index: 1; }
+.seg button.on { background: transparent; box-shadow: none; }
+.seg-pill { position: absolute; top: 4px; bottom: 4px; left: 4px; width: calc((100% - 8px) / 3); border-radius: 10px; background: var(--card); box-shadow: 0 1px 3px rgba(0, 0, 0, .08), 0 4px 12px -6px rgba(0, 0, 0, .15); transform: translateX(calc(var(--i) * 100%)); transition: transform .5s var(--spring); z-index: 0; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .42s; animation-timing-function: var(--ease-ios); }
+html[data-dir="fwd"]::view-transition-old(root) { animation-name: vtOutLeft; }
+html[data-dir="fwd"]::view-transition-new(root) { animation-name: vtInRight; }
+html[data-dir="back"]::view-transition-old(root) { animation-name: vtOutRight; }
+html[data-dir="back"]::view-transition-new(root) { animation-name: vtInLeft; }
+@keyframes vtOutLeft { to { opacity: 0; transform: translateX(-36px) scale(.98); } }
+@keyframes vtInRight { from { opacity: 0; transform: translateX(36px) scale(.98); } }
+@keyframes vtOutRight { to { opacity: 0; transform: translateX(36px) scale(.98); } }
+@keyframes vtInLeft { from { opacity: 0; transform: translateX(-36px) scale(.98); } }
+::view-transition-old(top), ::view-transition-new(top), ::view-transition-old(bar), ::view-transition-new(bar) { animation: none; mix-blend-mode: normal; }
+
+/* Tap feedback */
+@keyframes pop { 0% { transform: scale(1); } 35% { transform: scale(.965); } 100% { transform: scale(1); } }
+@keyframes checkIn { 0% { transform: scale(.4); } 60% { transform: scale(1.18); } 100% { transform: scale(1); } }
+@keyframes draw { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+.claim.pop { animation: pop .5s var(--spring); }
+.claim.pop .check { animation: checkIn .5s var(--spring); }
+.claim.pop .check .ic path { stroke-dasharray: 24; animation: draw .4s var(--ease-out) both .08s; }
+.claim.pop .everyone.on { animation: checkIn .5s var(--spring); }
+.person.pop { animation: checkIn .45s var(--spring); }
+
+/* Items arriving and leaving */
+@keyframes appear { from { opacity: 0; transform: translateY(-8px) scale(.97); } }
+.appear { animation: appear .5s var(--ease-out) both; }
+.leaving { opacity: 0; transform: translateX(40px); height: 0 !important; min-height: 0; margin: 0; padding-top: 0; padding-bottom: 0; overflow: hidden;
+  transition: opacity .2s, transform .26s var(--ease-ios), height .26s var(--ease-ios) .06s; }
+
+/* Numbers */
+@keyframes bump { 0% { transform: scale(1); } 30% { transform: scale(1.06); } 100% { transform: scale(1); } }
+.bump { display: inline-block; animation: bump .5s var(--spring); transform-origin: left center; }
+.huge.bump { transform-origin: center; }
+
+/* Collapsing large title */
+.title { transition: font-size .3s var(--ease-out); }
+body.scrolled .title { font-size: 21px; }
+.top { transition: box-shadow .3s; }
+body.scrolled .top { box-shadow: 0 1px 0 var(--line); }
+
+/* iOS-style sheet: page shrinks back while the sheet slides up */
+#app > main, #app > .top { transition: transform .5s var(--ease-ios), filter .5s, border-radius .5s; transform-origin: 50% 0; }
+body.sheet-open #app > main, body.sheet-open #app > .top { transform: scale(.93) translateY(14px); filter: brightness(.92); border-radius: 22px; }
+body { transition: background-color .5s; }
+body.sheet-open { background-color: #e6e2dc; }
+@media (prefers-color-scheme: dark) { body.sheet-open { background-color: #000; } }
+.sheet-bg { animation: fade .3s ease-out both; backdrop-filter: blur(2px); -webkit-backdrop-filter: blur(2px); }
+.sheet { animation: sheetUp .5s var(--ease-ios) both; box-shadow: 0 -20px 50px -20px rgba(0, 0, 0, .3); }
+.sheet::before { content: ""; display: block; width: 38px; height: 5px; border-radius: 3px; background: var(--line); margin: -8px auto 6px; }
+@keyframes sheetUp { from { transform: translateY(100%); } }
+.sheet-bg.closing { animation: fadeOut .28s ease-in both; }
+.sheet-bg.closing .sheet { animation: sheetDown .28s var(--ease-ios) both; }
+@keyframes fadeOut { to { opacity: 0; } }
+@keyframes sheetDown { to { transform: translateY(100%); } }
+.qr { animation: iconIn .7s var(--spring) both .15s; }
+
+/* Toasts spring up */
+#toast, #undo { transition: opacity .25s, transform .5s var(--spring); }
+
+/* Check screen celebration */
+.check-card .paid-note { animation: rise .5s var(--spring) both; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-delay: 0s !important; transition-duration: .01ms !important; }
+}

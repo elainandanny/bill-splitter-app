@@ -29,6 +29,9 @@ Rules:
 const $app = document.getElementById('app');
 const $toast = document.getElementById('toast');
 const $undo = document.getElementById('undo');
+const $overlay = document.getElementById('overlay');
+const reducedMotion = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+const sleep = (ms) => new Promise((r) => setTimeout(r, reducedMotion() ? 0 : ms));
 const configured = !CONFIG.SUPABASE_URL.includes('YOUR-') && !CONFIG.SUPABASE_ANON_KEY.includes('YOUR-');
 const sb = configured && window.supabase
   ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY)
@@ -408,6 +411,8 @@ async function setPersonFlags(pid, patch) {
   if (error) { showErr(error); refreshSoon(); }
 }
 async function addClaim(itemId, pid) {
+  const g = groups().find((x) => x.units.some((u) => u.id === itemId));
+  if (g) ui.flash = { attr: 'row', key: g.key };
   S.claims.push({ bill_id: S.billId, item_id: itemId, person_id: pid });
   render();
   const { error } = await sb.from('bill_claims').insert({ bill_id: S.billId, item_id: itemId, person_id: pid });
@@ -500,7 +505,8 @@ const A = {
     else if (!store.get('bs_pin')) toast('Wrong PIN — try again');
     render();
   },
-  deleteBill(d) {
+  async deleteBill(d) {
+    await animateOut('bill', d.id);
     const key = store.get('bs_host_' + d.id);
     pendingBillDeletes.add(d.id);
     render();
@@ -517,7 +523,7 @@ const A = {
   },
   home() { history.pushState(null, '', location.pathname); start(); },
   retry() { start(); },
-  tab(d) { ui.tab = d.tab; render(); window.scrollTo(0, 0); },
+  tab(d) { if (ui.tab === d.tab) return; ui.tab = d.tab; render(); },
   blur(d, el) { el.blur(); },
 
   // Items
@@ -528,6 +534,7 @@ const A = {
     const it = { id: uuid(), name, price: round2(price), position: S.items.length, split_all: false, shared: false };
     S.items.push(it);
     ui.draftName = ''; ui.draftPrice = '';
+    ui.appear = [it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2)];
     render();
     document.getElementById('draftName')?.focus();
     await hostRpc('bill_add_items', { p_items: [it] });
@@ -572,6 +579,7 @@ const A = {
   async deleteGroup(d) {
     const g = groupByKey(d.key);
     if (!g) return;
+    await animateOut('item', g.key);
     const ids = new Set(g.units.map((u) => u.id));
     const units = g.units.map((u) => ({ ...u }));
     const claims = S.claims.filter((c) => ids.has(c.item_id));
@@ -595,6 +603,7 @@ const A = {
     if (!isOpen()) { toast('This bill is finalized'); return; }
     const on = !g.splitAll;
     for (const u of g.units) u.split_all = on;
+    ui.flash = { attr: 'row', key: g.key };
     render();
     toast(on ? `${g.name} is split with everyone` : `${g.name} is back to tap-to-claim`);
     await hostRpc('bill_add_items', { p_items: g.units });
@@ -631,6 +640,7 @@ const A = {
     const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k, split_all: false, shared: false }));
     S.items.push(...its);
     ui.importText = ''; ui.importOpen = false; ui.manualPaste = false;
+    ui.appear = groups().map((g) => g.key);
     render();
     toast(`Added ${its.length} items`);
     await hostRpc('bill_add_items', { p_items: its });
@@ -648,7 +658,7 @@ const A = {
   toggleRounding() { updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
 
   // People and claims
-  pickPerson(d) { ui.activePerson = ui.activePerson === d.id ? null : d.id; render(); },
+  pickPerson(d) { ui.activePerson = ui.activePerson === d.id ? null : d.id; ui.flash = { attr: 'person', key: d.id }; render(); },
   async addPersonHost() {
     const name = ui.newPerson.trim();
     if (!name) return;
@@ -714,8 +724,19 @@ const A = {
   },
 
   // Invite
-  qr() { ui.qrOpen = true; render(); },
-  closeQr() { ui.qrOpen = false; render(); },
+  qr() {
+    ui.qrOpen = true;
+    document.body.classList.add('sheet-open');
+    renderOverlay();
+  },
+  async closeQr() {
+    if (!ui.qrOpen) return;
+    $overlay.querySelector('.sheet-bg')?.classList.add('closing');
+    document.body.classList.remove('sheet-open');
+    await sleep(280);
+    ui.qrOpen = false;
+    renderOverlay();
+  },
   copyLink() { copy(guestLink(), 'Link copied'); },
   shareLink() { share({ title: S.bill.title, text: `Tap what you had for ${S.bill.title}:`, url: guestLink() }); },
 
@@ -782,6 +803,8 @@ const A = {
 };
 
 /* ---------- views ---------- */
+const numEl = (key, value, cls, fromZero = false) =>
+  `<div class="${cls}" data-num="${key}" data-val="${round2(value)}"${fromZero ? ' data-fromzero="1"' : ''}>${money(value)}</div>`;
 const sumLine = (label, n, cls = '') => `<div class="sum ${cls}"><span>${label}</span><span>${money(n)}</span></div>`;
 
 function viewSetup() {
@@ -834,7 +857,7 @@ function viewHome() {
         <button class="btn ghost full small" data-action="showPinBox">I'm the host</button>`}
     </div>
     ${bills.length && (hasPin || !ui.showPin) ? `<section class="card"><h2>Your bills</h2><div class="list">
-      ${bills.map((r) => `<div class="row">
+      ${bills.map((r) => `<div class="row" data-bill="${esc(r.id)}">
         <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name">${esc(r.title)}${r.final ? ' <span class="muted small">· finalized</span>' : ''}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
         <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">${ic('trash')}</button>
       </div>`).join('')}
@@ -866,7 +889,7 @@ function itemRow(g) {
       <div class="btn-row"><button class="btn" data-action="cancelEdit">Cancel</button><button class="btn primary" data-action="saveEdit">Save</button></div>
     </div>`;
   }
-  return `<div class="row">
+  return `<div class="row" data-item="${esc(g.key)}">
     <button class="row-main" data-action="editItem" data-key="${esc(g.key)}">
       <span class="row-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}${g.splitAll ? ' <span class="tag">Everyone</span>' : ''}</span>
       ${priceCol(g)}
@@ -955,7 +978,7 @@ function claimRow(g, pid, { host = false } = {}) {
   const hint = q > 1 && pid && !mineUnits && !g.splitAll && isOpen() ? ' · tap to take 1' : '';
   const showFooter = mineUnits && isOpen();
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
-  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''}">
+  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
       <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}">
         <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : ''}</span>
@@ -986,7 +1009,7 @@ function hostSplit(c) {
   return `${finalBanner()}
   <section class="card">
     <h2>People${guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>
-    <div class="chips wrap">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}">
+    <div class="chips wrap">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
         <button data-action="pickPerson" data-id="${p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
         ${active === p.id && !p.is_host ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
       </span>`).join('') || '<p class="empty">No one yet — tap Invite to show the QR code.</p>'}</div>
@@ -1036,7 +1059,7 @@ function hostTotals(c) {
   const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
   ${final && c.owing.length ? `<section class="card owed">
-      <div class="owed-row"><div><div class="bar-label">Still owed</div><div class="owed-value">${money(c.stillOwed)}</div></div>
+      <div class="owed-row"><div><div class="bar-label">Still owed</div>${numEl('owed', c.stillOwed, 'owed-value')}</div>
       <div class="muted small right">${c.owing.length - c.unpaid.length} of ${c.owing.length} paid</div></div>
       ${c.unpaid.length ? `<button class="btn full" data-action="nudge">${ic('bell')} Text everyone who hasn't paid</button>` : '<p class="muted small">Everyone has paid. Nice.</p>'}
     </section>` : ''}
@@ -1084,14 +1107,14 @@ function viewHost() {
         <div class="title">${esc(S.bill.title)}</div>
         <button class="btn primary small" data-action="qr">${ic('qr')} Invite</button>
       </div>
-      <nav class="seg">${Object.entries(tabs).map(([k, v]) => `<button class="${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}">${v}</button>`).join('')}</nav>
+      <nav class="seg"><span class="seg-pill" style="--i:${Math.max(0, Object.keys(tabs).indexOf(ui.tab))}"></span>${Object.entries(tabs).map(([k, v]) => `<button class="${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}">${v}</button>`).join('')}</nav>
     </header>
     <main>${body}</main>
     <footer class="bar">
-      <div><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div><div class="bar-value">${money(!isOpen() && c.owing.length ? c.stillOwed : c.total)}</div></div>
+      <div><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div>${numEl('bar', !isOpen() && c.owing.length ? c.stillOwed : c.total, 'bar-value')}</div>
       <div class="bar-meta">${meta}</div>
     </footer>
-    ${ui.qrOpen ? viewQr() : ''}`;
+    `;
 }
 
 function viewJoin() {
@@ -1113,7 +1136,7 @@ function viewCheck(me, r) {
   const paid = !!me.paid;
   return `<main class="center-screen"><div class="card check-card">
     <p class="muted">${esc(S.bill.title)} · ${esc(me.name)}</p>
-    <div class="huge">${money(amt)}</div>
+    ${numEl('huge', amt, 'huge', true)}
     ${paid ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
     ${breakdown(r)}
     ${amt > 0 && !me.is_host ? (paid ? `
@@ -1151,12 +1174,27 @@ function viewGuest() {
       <p class="hint center">${me.done ? 'All set. You can close this page — reopen the link once the host finalizes to see your total and pay.' : 'When you’ve picked everything, tap I’m done so the host knows.'}</p>
     </main>
     <footer class="bar">
-      <div><div class="bar-label">Your total so far</div><div class="bar-value">${money(r.total)}</div></div>
+      <div><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}</div>
       <div class="bar-meta">incl. tax & tip</div>
     </footer>`;
 }
 
-/* ---------- rendering ---------- */
+/* ---------- rendering & motion ---------- */
+const TAB_ORDER = ['items', 'split', 'totals'];
+let lastKey = null;
+let enterTimer;
+const prevNums = {};
+
+function screenKey() {
+  if (!configured) return 'setup';
+  if (!S.billId) return 'home';
+  if (S.error) return 'error';
+  if (!S.bill) return 'loading';
+  if (isHost()) return 'host-' + ui.tab;
+  if (!personOf(S.meId)) return 'join';
+  return isOpen() ? 'guest' : 'check';
+}
+
 function render() {
   // Keep the cursor where it was if the screen refreshes while typing
   const a = document.activeElement;
@@ -1173,17 +1211,122 @@ function render() {
   else if (S.error) html = viewMessage("Couldn't load", 'Check your connection and try again.');
   else if (!S.bill) html = viewLoading();
   else html = isHost() ? viewHost() : viewGuest();
-  $app.innerHTML = html;
 
-  if (fid) {
-    const el = document.getElementById(fid);
-    if (el) {
-      if (typing && val !== null) el.value = val;
-      el.focus({ preventScroll: true });
-      try { if (ss !== null) el.setSelectionRange(ss, se); } catch { /* number inputs */ }
+  const key = screenKey();
+  const prev = lastKey;
+  const changed = key !== prev;
+  lastKey = key;
+  const tabSwitch = changed && prev?.startsWith('host-') && key.startsWith('host-');
+
+  const swap = () => {
+    $app.innerHTML = html;
+    if (tabSwitch) {
+      window.scrollTo(0, 0);
+      // Glide the selected-tab pill from the old tab to the new one
+      const pill = $app.querySelector('.seg-pill');
+      if (pill && !reducedMotion()) {
+        const to = pill.style.getPropertyValue('--i');
+        pill.style.transition = 'none';
+        pill.style.setProperty('--i', String(TAB_ORDER.indexOf(prev.slice(5))));
+        void pill.offsetWidth;
+        pill.style.transition = '';
+        pill.style.setProperty('--i', to);
+      }
+    }
+    if (fid) {
+      const el = document.getElementById(fid);
+      if (el) {
+        if (typing && val !== null) el.value = val;
+        el.focus({ preventScroll: true });
+        try { if (ss !== null) el.setSelectionRange(ss, se); } catch { /* number inputs */ }
+      }
+    }
+    afterRender();
+  };
+
+  if (tabSwitch && document.startViewTransition && !reducedMotion()) {
+    // Slide between tabs; the selected-tab pill glides to its new spot
+    document.documentElement.dataset.dir = TAB_ORDER.indexOf(key.slice(5)) > TAB_ORDER.indexOf(prev.slice(5)) ? 'fwd' : 'back';
+    document.startViewTransition(swap);
+  } else {
+    swap();
+    if (changed && key !== 'loading' && !reducedMotion()) {
+      // New screen: content rises in, one card after another
+      $app.classList.remove('enter');
+      void $app.offsetWidth;
+      $app.classList.add('enter');
+      clearTimeout(enterTimer);
+      enterTimer = setTimeout(() => $app.classList.remove('enter'), 900);
     }
   }
 }
+
+function afterRender() {
+  // Springy feedback on whatever was just tapped
+  if (ui.flash) {
+    const { attr, key } = ui.flash;
+    ui.flash = null;
+    const el = [...$app.querySelectorAll(`[data-${attr}]`)].find((x) => x.dataset[attr] === key);
+    if (el && !reducedMotion()) { el.classList.add('pop'); setTimeout(() => el.classList.remove('pop'), 600); }
+  }
+  // Newly added items slide in
+  if (ui.appear) {
+    const keys = new Set(ui.appear);
+    ui.appear = null;
+    let i = 0;
+    for (const el of $app.querySelectorAll('[data-item]')) {
+      if (keys.has(el.dataset.item) && !reducedMotion()) {
+        el.style.animationDelay = `${Math.min(i++, 12) * 35}ms`;
+        el.classList.add('appear');
+        setTimeout(() => { el.classList.remove('appear'); el.style.animationDelay = ''; }, 900);
+      }
+    }
+  }
+  animateNumbers();
+}
+
+// Money amounts count up or down instead of jumping
+function animateNumbers() {
+  for (const el of $app.querySelectorAll('[data-num]')) {
+    const k = el.dataset.num;
+    const to = num(el.dataset.val);
+    let from = prevNums[k];
+    prevNums[k] = to;
+    if (from === undefined && el.dataset.fromzero) from = 0;
+    if (from === undefined || Math.abs(from - to) < 0.005 || reducedMotion()) continue;
+    const t0 = performance.now();
+    const dur = Math.min(900, 380 + Math.abs(to - from) * 6);
+    el.textContent = money(from);
+    el.classList.remove('bump'); void el.offsetWidth; el.classList.add('bump');
+    const step = (t) => {
+      const p = Math.min(1, (t - t0) / dur);
+      const e = 1 - Math.pow(1 - p, 3);
+      el.textContent = money(from + (to - from) * e);
+      if (p < 1 && el.isConnected) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+}
+
+async function animateOut(attr, key) {
+  const el = [...$app.querySelectorAll(`[data-${attr}]`)].find((x) => x.dataset[attr] === key);
+  if (!el || reducedMotion()) return;
+  el.style.height = el.offsetHeight + 'px';
+  void el.offsetWidth;
+  el.classList.add('leaving');
+  await sleep(260);
+}
+
+function renderOverlay() {
+  $overlay.innerHTML = ui.qrOpen && S.bill && isHost() ? viewQr() : '';
+}
+
+// Large title shrinks as you scroll, like iOS
+let scrolled = false;
+window.addEventListener('scroll', () => {
+  const s = window.scrollY > 24;
+  if (s !== scrolled) { scrolled = s; document.body.classList.toggle('scrolled', s); }
+}, { passive: true });
 
 // Updates from other people wait until your finger is off the screen, so nothing moves mid-tap
 let touching = false;
@@ -1245,6 +1388,9 @@ function start() {
   S.hostKey = S.billId ? store.get('bs_host_' + S.billId) : null;
   S.meId = S.billId ? store.get('bs_me_' + S.billId) : null;
   ui.activePerson = S.hostKey ? S.meId : null; ui.openPerson = null; ui.editing = null; ui.qrOpen = false; ui.openOnly = false;
+  for (const k of Object.keys(prevNums)) delete prevNums[k];
+  document.body.classList.remove('sheet-open');
+  renderOverlay();
   render();
   subscribe();
   if (S.billId && sb) {
