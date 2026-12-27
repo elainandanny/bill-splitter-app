@@ -168,7 +168,7 @@ function parseReceipt(text) {
   if (a < 0 || z < a) throw new Error('No JSON found');
   const j = JSON.parse(t.slice(a, z + 1));
   const items = (Array.isArray(j.items) ? j.items : [])
-    .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: round2(num(x.price)) }))
+    .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: round2(num(String(x.price ?? '').replace(/[$,\s]/g, ''))) }))
     .filter((x) => x.name && x.price !== 0);
   if (!items.length) throw new Error('No items found');
   return { items, tax: round2(num(j.tax)), tip: round2(num(j.tip)) };
