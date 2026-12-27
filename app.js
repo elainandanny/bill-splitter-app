@@ -1384,8 +1384,21 @@ function checkAutoFinalize() {
   if (!ready) { cancelAuto(); autoSig = sig; return; }
   if (ui.autoAt && sig === autoSig) return; // still counting, nothing changed
   autoSig = sig;
-  ui.autoAt = Date.now() + AUTO_MS;   // any change restarts the minute
-  scheduleAuto(AUTO_MS);
+  // Start from the bill's last change (server time), then ask the server for the exact time left,
+  // so a refresh or a late joiner sees the same countdown as everyone else.
+  const last = Date.parse(S.bill.last_activity || '');
+  const left = last ? Math.min(AUTO_MS, Math.max(0, last + AUTO_MS - Date.now())) : AUTO_MS;
+  ui.autoAt = Date.now() + left;
+  scheduleAuto(left);
+  syncAuto();
+}
+let autoSyncSeq = 0;
+async function syncAuto() {
+  const seq = ++autoSyncSeq;
+  const { data, error } = await sb.rpc('bill_try_finalize', { p_bill: S.billId });
+  if (seq !== autoSyncSeq || !ui.autoAt || error) return;
+  if (data > 0) { ui.autoAt = Date.now() + data * 1000; scheduleAuto(data * 1000); updateCountdown(); }
+  else if (data === 0) { cancelAuto(); if (isHost()) afterFinalize(true); refreshSoon(); }
 }
 function cancelAuto() {
   ui.autoAt = null;
