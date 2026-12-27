@@ -43,7 +43,7 @@ const S = { billId: null, hostKey: null, meId: null, bill: null, items: [], peop
 // Screen-only state
 const ui = {
   tab: 'items', activePerson: null, openPerson: null,
-  draftName: '', draftPrice: '', importText: '', importOpen: true,
+  draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
   newPerson: '', joinName: '', editing: null, editName: '', editPrice: '',
   qrOpen: false, busy: false,
 };
@@ -163,11 +163,27 @@ function parseReceipt(text) {
     .replace(/[\u00A0\u2007\u202F]/g, ' ')                          // non-breaking spaces
     .replace(/,\s*([}\]])/g, '$1')                                  // trailing commas
     .trim();
+  // 1) Strict JSON
+  let j = null;
   const a = t.indexOf('{');
   const z = t.lastIndexOf('}');
-  if (a < 0 || z < a) throw new Error('No JSON found');
-  const j = JSON.parse(t.slice(a, z + 1));
-  const items = (Array.isArray(j.items) ? j.items : [])
+  if (a >= 0 && z > a) { try { j = JSON.parse(t.slice(a, z + 1)); } catch { j = null; } }
+
+  // 2) Forgiving scan for when phone copy drops brackets or mangles the format
+  if (!j || !Array.isArray(j.items)) {
+    const priceRe = /"price"\s*:\s*"?\$?\s*(-?\d+(?:\.\d+)?)/i;
+    const nameRe = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/i;
+    const found = [];
+    for (const obj of t.match(/\{[^{}]*\}/g) || []) {
+      const n = obj.match(nameRe);
+      const p = obj.match(priceRe);
+      if (n && p) found.push({ name: n[1].replace(/\\"/g, '"'), price: p[1] });
+    }
+    const field = (k) => (t.match(new RegExp(`"${k}"\\s*:\\s*"?\\$?\\s*(-?\\d+(?:\\.\\d+)?)`, 'i')) || [])[1];
+    j = { items: found, tax: field('tax'), tip: field('tip') };
+  }
+
+  const items = j.items
     .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: round2(num(String(x.price ?? '').replace(/[$,\s]/g, ''))) }))
     .filter((x) => x.name && x.price !== 0);
   if (!items.length) throw new Error('No items found');
@@ -310,9 +326,22 @@ const A = {
   },
   toggleImport() { ui.importOpen = !ui.importOpen; render(); },
   copyPrompt() { copy(RECEIPT_PROMPT, 'Prompt copied — now open ChatGPT'); },
+  async pasteReceipt() {
+    let text = '';
+    try { text = await navigator.clipboard.readText(); } catch { text = ''; }
+    if (!text.trim()) {
+      ui.importOpen = true; ui.manualPaste = true; render();
+      document.getElementById('importText')?.focus();
+      toast("Couldn't paste automatically — tap and hold the box, then Paste");
+      return;
+    }
+    ui.importText = text;
+    await A.importReceipt();
+  },
+  showManual() { ui.manualPaste = !ui.manualPaste; render(); },
   async importReceipt() {
     let r;
-    try { r = parseReceipt(ui.importText); } catch { toast("Couldn't read that — paste ChatGPT's whole reply"); return; }
+    try { r = parseReceipt(ui.importText); } catch { ui.importOpen = true; render(); toast("Couldn't find any items — copy ChatGPT's whole reply"); return; }
     const start = S.items.length;
     const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k }));
     S.items.push(...its);
@@ -481,10 +510,13 @@ function hostItems(c) {
       <ol class="steps">
         <li><button class="btn small" data-action="copyPrompt">Copy prompt</button></li>
         <li>In ChatGPT, attach a photo of the receipt, paste the prompt and send. <a class="link" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT ↗</a></li>
-        <li>Copy ChatGPT's reply and paste it here:</li>
+        <li>Tap <b>Copy</b> on ChatGPT's reply, come back here and tap:</li>
       </ol>
-      <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
-      <button class="btn primary full" data-action="importReceipt">Fill in items</button>` : ''}
+      <button class="btn primary full big" data-action="pasteReceipt" style="margin-top:12px">📋 Paste ChatGPT reply</button>
+      <button class="btn ghost full small" data-action="showManual">${ui.manualPaste ? 'Hide paste box' : 'Or paste it yourself'}</button>
+      ${ui.manualPaste ? `
+        <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
+        <button class="btn full" data-action="importReceipt">Fill in items</button>` : ''}` : ''}
   </section>
 
   <section class="card">
