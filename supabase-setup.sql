@@ -242,6 +242,62 @@ grant execute on function
   public.bill_remove_person(text, text, uuid)
 to anon, authenticated;
 
+-- ---------- Added in v3: auto-finalize ----------
+alter table public.bill_bills add column if not exists last_activity timestamptz not null default now();
+
+-- Any pick, join, rename or done/undone marks the bill as active
+create or replace function public.bill_touch() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if tg_op = 'DELETE' then
+    update bill_bills set last_activity = now() where id = old.bill_id;
+  else
+    update bill_bills set last_activity = now() where id = new.bill_id;
+  end if;
+  return null;
+end $$;
+
+drop trigger if exists bill_touch_claims on public.bill_claims;
+drop trigger if exists bill_touch_people on public.bill_people;
+drop trigger if exists bill_touch_items  on public.bill_items;
+create trigger bill_touch_claims after insert or update or delete on public.bill_claims for each row execute function public.bill_touch();
+create trigger bill_touch_people after insert or update or delete on public.bill_people for each row execute function public.bill_touch();
+create trigger bill_touch_items  after insert or update or delete on public.bill_items  for each row execute function public.bill_touch();
+
+-- Finalizes only when every item is picked, every friend is done, and nothing changed for 60 seconds.
+-- Returns 0 = finalized, >0 = seconds still to wait, -1 = not ready.
+create or replace function public.bill_try_finalize(p_bill text) returns int
+language plpgsql security definer set search_path = public as $$
+declare b bill_bills; wait int;
+begin
+  select * into b from bill_bills where id = p_bill for update;
+  if not found or b.status <> 'open' then return -1; end if;
+  if not exists (select 1 from bill_items where bill_id = p_bill) then return -1; end if;
+  if exists (select 1 from bill_items i where i.bill_id = p_bill and not i.split_all
+             and not exists (select 1 from bill_claims c where c.item_id = i.id)) then return -1; end if;
+  if not exists (select 1 from bill_people where bill_id = p_bill and not is_host) then return -1; end if;
+  if exists (select 1 from bill_people where bill_id = p_bill and not is_host and not done) then return -1; end if;
+  wait := 60 - floor(extract(epoch from (now() - b.last_activity)))::int;
+  if wait > 0 then return wait; end if;
+  update bill_bills set status = 'final' where id = p_bill;
+  return 0;
+end $$;
+
+-- Optional safety net for when every phone is closed (see the note in the app's README/chat)
+create or replace function public.bill_auto_finalize_all() returns void
+language plpgsql security definer set search_path = public as $$
+declare r record;
+begin
+  for r in select id from bill_bills
+           where status = 'open' and last_activity < now() - interval '60 seconds' and last_activity > now() - interval '1 day'
+  loop
+    perform bill_try_finalize(r.id);
+  end loop;
+end $$;
+
+grant execute on function public.bill_try_finalize(text) to anon, authenticated;
+revoke execute on function public.bill_auto_finalize_all() from anon, authenticated, public;
+
 -- ---------- Live updates ----------
 do $$
 declare t text;

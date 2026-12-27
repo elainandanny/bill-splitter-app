@@ -567,3 +567,11 @@ body.scrolled .top .title { font-size: 20px; }
 .good-text { color: var(--good); display: inline-flex; align-items: center; gap: 4px; font-weight: 500; }
 .good-text .ic { width: 13px; height: 13px; }
 .btn.outline { background: var(--card); border: 1.5px solid var(--ink, var(--primary)); color: var(--ink, var(--primary)); }
+
+/* Auto-finalize countdown */
+.auto-banner { display: flex; gap: 14px; align-items: center; background: color-mix(in srgb, var(--primary) 9%, var(--card)); border: 1px solid color-mix(in srgb, var(--primary) 30%, var(--line)); border-radius: var(--radius); padding: 14px 16px; animation: rise .5s var(--spring) both; }
+.auto-text { flex: 1; min-width: 0; }
+.auto-text b { color: var(--ink, var(--primary)); font-variant-numeric: tabular-nums; }
+.auto-ring { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; border: 2.5px solid color-mix(in srgb, var(--primary) 25%, transparent); border-top-color: var(--primary); animation: spin 1.2s linear infinite; }
+.notify-btn { margin-top: 10px; }
+.btn.venmo { background: var(--primary); border-color: var(--primary); color: var(--on-primary); box-shadow: 0 10px 24px -14px color-mix(in srgb, var(--primary) 80%, transparent); }

@@ -389,7 +389,9 @@ async function load() {
   const err = b.error || i.error || p.error || c.error;
   if (err) throw err;
   if (!b.data) { S.error = 'notfound'; S.bill = null; render(); return; }
+  const wasOpen = S.bill && S.bill.status === 'open';
   S.bill = b.data;
+  if (wasOpen && S.bill.status === 'final' && !isHost()) setTimeout(payAlert, 50);
   S.items = (i.data || []).map((x) => ({ ...x, price: num(x.price) }));
   S.people = (p.data || []).sort((x, y) => (y.is_host ? 1 : 0) - (x.is_host ? 1 : 0));
   S.claims = c.data || [];
@@ -697,6 +699,11 @@ const A = {
     if (!h) { toast('Use a hex code like #2f5d50'); return; }
     saveAccent(h);
   },
+  async askNotify() {
+    try { await Notification.requestPermission(); } catch { /* ignore */ }
+    toast(Notification.permission === 'granted' ? 'We’ll ping you when it’s time to pay' : 'No problem — keep this page open');
+    render();
+  },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
     applyTheme(); applyAccent(); render();
@@ -872,8 +879,9 @@ const A = {
   nudge() {
     const c = calc();
     if (!c.unpaid.length) { toast('Everyone has paid'); return; }
+    const first = c.unpaid.length === c.owing.length;
     const text = [
-      `Quick reminder for ${billTitle()}:`,
+      first ? `Totals are in for ${billTitle()}:` : `Quick reminder for ${billTitle()}:`,
       ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}: ${venmoLink(r.total, payNote())}`),
       '',
       `Or Zelle ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
@@ -883,6 +891,7 @@ const A = {
   },
   async finalize() {
     const c = calc();
+    cancelAuto();
     if (!(await updateBill({ status: 'final' }))) return;
     offerUndo(c.unassigned.length ? `Sent — ${c.unassigned.length} item(s) weren't picked` : 'Sent! Everyone sees their total', () => updateBill({ status: 'open' }));
   },
@@ -1263,7 +1272,9 @@ function viewHost() {
   // The one obvious next move
   const cta = isOpen()
     ? (!S.items.length ? ctaBtn('Add items', 'goItems') : !guests.length ? ctaBtn(`${ic('qr')} Invite friends`, 'qr') : ctaBtn('Finalize', 'finalize'))
-    : (c.unpaid.length ? ctaBtn(`${ic('bell')} Remind unpaid`, 'nudge') : `<span class="pill paid cta-pill">${ic('check')} All paid</span>`);
+    : (c.unpaid.length
+      ? ctaBtn(c.unpaid.length === c.owing.length ? `${ic('message')} Text everyone` : `${ic('bell')} Remind unpaid`, 'nudge')
+      : `<span class="pill paid cta-pill">${ic('check')} All paid</span>`);
   return `<header class="top">
       <div class="top-row">
         <button class="icon-btn back" data-action="home" aria-label="Home">${ic('back')}</button>
@@ -1273,7 +1284,7 @@ function viewHost() {
       </div>
       <nav class="seg"><span class="seg-pill" style="--i:${Math.max(0, Object.keys(tabs).indexOf(ui.tab))}"></span>${Object.entries(tabs).map(([k, v], i) => `<button class="${ui.tab === k ? 'on' : ''} ${stepDone[k] ? 'done' : ''}" data-action="tab" data-tab="${k}"><span class="step-n">${stepDone[k] ? ic('check') : i + 1}</span>${v}</button>`).join('')}</nav>
     </header>
-    <main>${body}</main>
+    <main>${autoBanner()}${body}</main>
     <footer class="bar">
       <div class="bar-left"><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div>${numEl('bar', !isOpen() && c.owing.length ? c.stillOwed : c.total, 'bar-value')}<div class="bar-sub">${meta}</div></div>
       ${cta}
@@ -1334,10 +1345,11 @@ function viewGuest() {
     </div></header>
     <main>
       ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
-      ${done ? `<section class="done-banner">
+      ${autoBanner() || (done ? `<section class="done-banner">
         <span class="done-ic">${ic('check')}</span>
-        <div><div class="done-title">You’re all set</div><div class="done-sub">Your total shows up here once ${host ? esc(host.name) : 'the host'} finalizes. You can close this page.</div></div>
-      </section>` : ''}
+        <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div>
+        ${canNotify() && Notification.permission === 'default' ? `<button class="btn small notify-btn" data-action="askNotify">${ic('bell')} Ping me when it’s time to pay</button>` : ''}</div>
+      </section>` : '')}
       <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
@@ -1347,13 +1359,117 @@ function viewGuest() {
         ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
         <button class="btn ghost small" data-action="notMe">Not ${esc(me.name)}?</button>
       </div>
-      ${done ? '' : '<p class="hint center">When you’ve picked everything, tap I’m done so the host knows.</p>'}
+      ${done ? '' : '<p class="hint center">When you’ve picked everything, tap I’m done. Keep this page open — that’s where you’ll pay.</p>'}
     </main>
     <footer class="bar">
       <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : 'incl. tax & tip'}</div></div>
       ${!hasPicks ? '<button class="btn cta" disabled>Pick your items</button>'
         : done ? ctaBtn(`${ic('pencil')} Edit picks`, 'toggleDone', 'outline') : ctaBtn(`${ic('check')} I’m done`, 'toggleDone')}
     </footer>`;
+}
+
+/* ---------- auto-finalize ---------- */
+const AUTO_MS = 60000;
+const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+let autoSig = '';
+let autoTimer = null;
+let autoTick = null;
+function readyToFinalize(c = calc()) {
+  const guests = S.people.filter((p) => !p.is_host);
+  return isOpen() && S.items.length > 0 && c.unassigned.length === 0 && guests.length > 0 && guests.every((p) => p.done);
+}
+// Called after every data refresh: starts, resets or cancels the one-minute countdown
+function checkAutoFinalize() {
+  if (!S.bill) { cancelAuto(); return; }
+  const ready = readyToFinalize();
+  const sig = JSON.stringify([S.claims.map((c) => c.item_id + c.person_id).sort(), S.people.map((p) => p.id + p.done + p.name), S.items.map((i) => i.id + i.split_all)]);
+  if (!ready) { cancelAuto(); autoSig = sig; return; }
+  if (ui.autoAt && sig === autoSig) return; // still counting, nothing changed
+  autoSig = sig;
+  ui.autoAt = Date.now() + AUTO_MS;   // any change restarts the minute
+  scheduleAuto(AUTO_MS);
+}
+function cancelAuto() {
+  ui.autoAt = null;
+  clearTimeout(autoTimer); autoTimer = null;
+  clearInterval(autoTick); autoTick = null;
+}
+function scheduleAuto(ms) {
+  clearTimeout(autoTimer);
+  autoTimer = setTimeout(tryAutoFinalize, ms);
+  if (!autoTick) autoTick = setInterval(updateCountdown, 1000);
+}
+function updateCountdown() {
+  const el = document.getElementById('autoCount');
+  if (!el || !ui.autoAt) return;
+  const s = Math.max(0, Math.ceil((ui.autoAt - Date.now()) / 1000));
+  el.textContent = clock(s);
+}
+async function tryAutoFinalize() {
+  if (!ui.autoAt || !readyToFinalize()) return;
+  const { data, error } = await sb.rpc('bill_try_finalize', { p_bill: S.billId });
+  if (error) {
+    // Before the latest SQL: the host's phone can still finalize on its own
+    if (isHost()) { cancelAuto(); await updateBill({ status: 'final' }); afterFinalize(true); }
+    return;
+  }
+  if (data > 0) { ui.autoAt = Date.now() + data * 1000; scheduleAuto(data * 1000); return; }
+  cancelAuto();
+  if (data === 0 && isHost()) afterFinalize(true);
+  refreshSoon();
+}
+function autoBanner() {
+  if (!ui.autoAt || !isOpen()) return '';
+  const s = Math.max(0, Math.ceil((ui.autoAt - Date.now()) / 1000));
+  return `<section class="auto-banner">
+    <span class="auto-ring"></span>
+    <div class="auto-text"><div class="done-title">Everyone’s done</div><div class="done-sub">Sending totals in <b id="autoCount">${clock(s)}</b> unless something changes</div></div>
+    ${isHost() ? '<button class="btn small primary" data-action="finalize">Now</button>' : ''}
+  </section>`;
+}
+
+/* ---------- alerts when it's time to pay ---------- */
+let swReg = null;
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then((r) => { swReg = r; }).catch(() => {});
+const canNotify = () => 'Notification' in window && !!navigator.serviceWorker;
+function chime() {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    [[880, 0], [1320, 0.16]].forEach(([f, t]) => {
+      const o = ctx.createOscillator(); const g = ctx.createGain();
+      o.frequency.value = f; o.type = 'sine';
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.25, ctx.currentTime + t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + t + 0.35);
+      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.4);
+    });
+  } catch { /* sound not allowed */ }
+}
+let titleTimer = null;
+function payAlert() {
+  const me = personOf(S.meId);
+  if (!me) return;
+  const amt = calc().persons[me.id]?.total || 0;
+  chime();
+  navigator.vibrate?.([90, 60, 160]);
+  // Flash the tab title until they look at it
+  const base = document.title;
+  let on = false;
+  clearInterval(titleTimer);
+  titleTimer = setInterval(() => { document.title = (on = !on) ? `Time to pay ${money(amt)}` : base; }, 1000);
+  const stop = () => { if (!document.hidden) { clearInterval(titleTimer); document.title = base; document.removeEventListener('visibilitychange', stop); } };
+  document.addEventListener('visibilitychange', stop);
+  setTimeout(stop, 50);
+  // A real notification where the phone allows it (Android, or installed to the Home Screen)
+  if (canNotify() && Notification.permission === 'granted' && document.hidden && swReg) {
+    swReg.showNotification('Time to pay', {
+      body: `Your share of ${billTitle()} is ${money(amt)}. Tap to pay.`,
+      tag: 'bill-' + S.billId, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', data: { url: location.href },
+    }).catch(() => {});
+  }
+}
+function afterFinalize(auto) {
+  toast(auto ? 'Everyone was done, so totals went out' : 'Sent! Everyone sees their total');
 }
 
 /* ---------- rendering & motion ---------- */
@@ -1382,6 +1498,7 @@ function render() {
   let ss = null, se = null;
   try { ss = a.selectionStart; se = a.selectionEnd; } catch { /* number inputs */ }
 
+  if (S.bill) checkAutoFinalize(); // decide the countdown before drawing it
   let html;
   if (!configured) html = viewSetup();
   else if (!S.billId) html = viewHome();
@@ -1587,6 +1704,7 @@ document.addEventListener('keydown', (e) => {
 
 function start() {
   if (pendingUndo) finishUndo('commit');
+  cancelAuto(); autoSig = '';
   const id = new URLSearchParams(location.search).get('b');
   S.billId = id && /^[A-Za-z0-9]{16,40}$/.test(id) ? id : null;
   S.bill = null; S.items = []; S.people = []; S.claims = []; S.error = null;
