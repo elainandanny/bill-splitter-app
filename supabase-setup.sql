@@ -1,0 +1,179 @@
+-- Bill Splitter: run once in your Supabase project's SQL Editor (paste all, click Run).
+-- Everything is prefixed "bill_" so it sits safely next to other apps' tables.
+-- Safe to re-run.
+
+create extension if not exists pgcrypto;
+
+-- ---------- Tables ----------
+create table if not exists public.bill_bills (
+  id          text primary key,
+  title       text not null default 'Bill',
+  tax_type    text not null default 'dollar'  check (tax_type in ('dollar','percent')),
+  tax_value   numeric(10,2) not null default 0,
+  tip_type    text not null default 'percent' check (tip_type in ('dollar','percent')),
+  tip_value   numeric(10,2) not null default 0,
+  rounding    text not null default 'none'    check (rounding in ('none','person')),
+  status      text not null default 'open'    check (status in ('open','final')),
+  created_at  timestamptz not null default now()
+);
+
+-- Host keys live in their own table that the public can never read.
+create table if not exists public.bill_secrets (
+  bill_id   text primary key references public.bill_bills(id) on delete cascade,
+  host_key  text not null
+);
+
+create table if not exists public.bill_items (
+  id        uuid primary key,
+  bill_id   text not null references public.bill_bills(id) on delete cascade,
+  name      text not null,
+  price     numeric(10,2) not null,
+  position  int not null default 0
+);
+
+create table if not exists public.bill_people (
+  id          uuid primary key default gen_random_uuid(),
+  bill_id     text not null references public.bill_bills(id) on delete cascade,
+  name        text not null check (char_length(name) between 1 and 40),
+  created_at  timestamptz not null default now()
+);
+
+create table if not exists public.bill_claims (
+  bill_id    text not null references public.bill_bills(id) on delete cascade,
+  item_id    uuid not null references public.bill_items(id) on delete cascade,
+  person_id  uuid not null references public.bill_people(id) on delete cascade,
+  primary key (item_id, person_id)
+);
+
+create index if not exists bill_items_bill_idx  on public.bill_items(bill_id);
+create index if not exists bill_people_bill_idx on public.bill_people(bill_id);
+create index if not exists bill_claims_bill_idx on public.bill_claims(bill_id);
+
+-- ---------- Row level security ----------
+alter table public.bill_bills   enable row level security;
+alter table public.bill_secrets enable row level security;
+alter table public.bill_items   enable row level security;
+alter table public.bill_people  enable row level security;
+alter table public.bill_claims  enable row level security;
+
+create or replace function public.bill_is_open(p_bill text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from bill_bills where id = p_bill and status = 'open');
+$$;
+
+drop policy if exists bill_bills_read   on public.bill_bills;
+drop policy if exists bill_items_read   on public.bill_items;
+drop policy if exists bill_people_read  on public.bill_people;
+drop policy if exists bill_claims_read  on public.bill_claims;
+drop policy if exists bill_people_join  on public.bill_people;
+drop policy if exists bill_claims_add   on public.bill_claims;
+drop policy if exists bill_claims_del   on public.bill_claims;
+
+create policy bill_bills_read  on public.bill_bills  for select to anon, authenticated using (true);
+create policy bill_items_read  on public.bill_items  for select to anon, authenticated using (true);
+create policy bill_people_read on public.bill_people for select to anon, authenticated using (true);
+create policy bill_claims_read on public.bill_claims for select to anon, authenticated using (true);
+
+-- Friends can join and tap items only while the bill is open.
+create policy bill_people_join on public.bill_people for insert to anon, authenticated
+  with check (public.bill_is_open(bill_id));
+
+create policy bill_claims_add on public.bill_claims for insert to anon, authenticated
+  with check (
+    public.bill_is_open(bill_id)
+    and exists (select 1 from public.bill_items  i where i.id = item_id   and i.bill_id = bill_claims.bill_id)
+    and exists (select 1 from public.bill_people p where p.id = person_id and p.bill_id = bill_claims.bill_id)
+  );
+
+create policy bill_claims_del on public.bill_claims for delete to anon, authenticated
+  using (public.bill_is_open(bill_id));
+
+-- ---------- Host-only actions (checked against the secret host key) ----------
+create or replace function public.bill_check_host(p_bill text, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not exists (select 1 from bill_secrets where bill_id = p_bill and host_key = p_key) then
+    raise exception 'Only the host can do that';
+  end if;
+end $$;
+
+create or replace function public.bill_create(p_bill text, p_key text, p_title text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if length(p_bill) < 16 or length(p_key) < 24 then
+    raise exception 'Invalid bill id';
+  end if;
+  -- Housekeeping: bills older than 30 days delete themselves.
+  delete from bill_bills where created_at < now() - interval '30 days';
+  insert into bill_bills (id, title) values (p_bill, coalesce(nullif(left(p_title, 60), ''), 'Bill'));
+  insert into bill_secrets (bill_id, host_key) values (p_bill, p_key);
+end $$;
+
+create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  update bill_bills set
+    title     = coalesce(nullif(left(p_patch->>'title', 60), ''), title),
+    tax_type  = coalesce(p_patch->>'tax_type', tax_type),
+    tax_value = coalesce((p_patch->>'tax_value')::numeric, tax_value),
+    tip_type  = coalesce(p_patch->>'tip_type', tip_type),
+    tip_value = coalesce((p_patch->>'tip_value')::numeric, tip_value),
+    rounding  = coalesce(p_patch->>'rounding', rounding),
+    status    = coalesce(p_patch->>'status', status)
+  where id = p_bill;
+end $$;
+
+-- Adds new items or updates existing ones (matched by id).
+create or replace function public.bill_add_items(p_bill text, p_key text, p_items jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  insert into bill_items (id, bill_id, name, price, position)
+  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0)
+  from jsonb_array_elements(p_items) e
+  on conflict (id) do update
+    set name = excluded.name, price = excluded.price, position = excluded.position
+    where bill_items.bill_id = p_bill;
+end $$;
+
+create or replace function public.bill_delete_item(p_bill text, p_key text, p_item uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  delete from bill_items where id = p_item and bill_id = p_bill;
+end $$;
+
+create or replace function public.bill_remove_person(p_bill text, p_key text, p_person uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  delete from bill_people where id = p_person and bill_id = p_bill;
+end $$;
+
+-- ---------- Permissions ----------
+grant usage on schema public to anon, authenticated;
+grant select on public.bill_bills, public.bill_items, public.bill_people, public.bill_claims to anon, authenticated;
+grant insert on public.bill_people to anon, authenticated;
+grant insert, delete on public.bill_claims to anon, authenticated;
+revoke all on public.bill_secrets from anon, authenticated;
+grant execute on function
+  public.bill_is_open(text),
+  public.bill_create(text, text, text),
+  public.bill_update(text, text, jsonb),
+  public.bill_add_items(text, text, jsonb),
+  public.bill_delete_item(text, text, uuid),
+  public.bill_remove_person(text, text, uuid)
+to anon, authenticated;
+
+-- ---------- Live updates ----------
+do $$
+declare t text;
+begin
+  foreach t in array array['bill_bills','bill_items','bill_people','bill_claims'] loop
+    begin
+      execute format('alter publication supabase_realtime add table public.%I', t);
+    exception when duplicate_object then null;
+    end;
+  end loop;
+end $$;
