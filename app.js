@@ -47,7 +47,7 @@ const S = { settings: null, hostBills: null, billId: null, hostKey: null, meId: 
 // Screen-only state
 const ui = {
   tab: 'items', activePerson: null, openPerson: null, openOnly: false,
-  draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
+  draftName: '', draftPrice: '', importText: '', importOpen: null, manualPaste: false, editingTitle: false, showDetails: false,
   newPerson: '', joinName: '', pin: '', hostName: '', showPin: false,
   editing: null, editName: '', editPrice: '', editQty: '1',
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
@@ -674,7 +674,7 @@ const A = {
     store.set('bs_me_' + id, pid);
     ui.busy = false;
     history.pushState(null, '', '?b=' + id);
-    ui.tab = 'items'; ui.importOpen = true; ui.focusTitle = true;
+    ui.tab = 'items'; ui.importOpen = null; ui.focusTitle = true;
     start();
   },
   hidePinBox() { ui.showPin = false; ui.pin = ''; render(); },
@@ -790,6 +790,7 @@ const A = {
     const g = groupByKey(d.key);
     if (!g) return;
     if (!isOpen()) { toast('This bill is finalized'); return; }
+    if (!editable()) { render(); return; }
     const on = !g.splitAll;
     for (const u of g.units) u.split_all = on;
     ui.flash = { attr: 'row', key: g.key };
@@ -809,15 +810,20 @@ const A = {
     if (d.theme === 'auto') store.del('bs_theme'); else store.set('bs_theme', d.theme);
     applyTheme(); applyAccent(); render();
   },
+  editTitle() {
+    ui.editingTitle = true; render();
+    const t = document.getElementById('titleEdit');
+    if (t) { t.focus(); t.select(); }
+  },
   hideCheck() { ui.hideCheck = true; render(); },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
     applyTheme(); applyAccent(); render();
   },
   toggleMore() { if (!editable()) return; ui.moreOpen = !ui.moreOpen; render(); },
-  goItems() { ui.tab = 'items'; ui.importOpen = true; render(); },
+  goItems() { ui.tab = 'items'; ui.importOpen = S.items.length ? ui.importOpen : null; render(); },
   toggleOpenOnly() { ui.openOnly = !ui.openOnly; render(); },
-  toggleImport() { ui.importOpen = !ui.importOpen; render(); },
+  toggleImport() { ui.importOpen = !importShown(); render(); },
   copyPrompt() { copy(RECEIPT_PROMPT, 'Prompt copied — now open ChatGPT'); },
   async pasteReceipt() {
     if (!editable()) return;
@@ -1053,6 +1059,7 @@ const A = {
   pickMe(d) { S.meId = d.id; store.set('bs_me_' + S.billId, d.id); render(); },
   notMe() { S.meId = null; store.del('bs_me_' + S.billId); render(); },
   copyText(d) { copy(d.text, d.msg); },
+  toggleDetails() { ui.showDetails = !ui.showDetails; render(); },
   async payVenmo() {
     const me = personOf(S.meId);
     if (!me) return;
@@ -1077,6 +1084,7 @@ const renameBox = () => `<div class="rename-box">
     <button class="btn" data-action="renameCancel">Cancel</button>
     <button class="btn primary" data-action="renameSave">Save</button>
   </div>`;
+const hostName = () => S.people.find((p) => p.is_host)?.name || 'the host';
 const ctaBtn = (label, action, cls = 'primary') => `<button class="btn ${cls} cta" data-action="${action}">${label}</button>`;
 const sumLine = (label, n, cls = '') => `<div class="sum ${cls}"><span>${label}</span><span>${money(n)}</span></div>`;
 
@@ -1087,7 +1095,13 @@ function viewSetup() {
   </div></main>`;
 }
 function viewLoading() {
-  return `<main class="center-screen"><div class="spinner" aria-label="Loading"></div></main>`;
+  const line = (w) => `<div class="sk" style="width:${w}%"></div>`;
+  const row = () => `<div class="sk-row"><div class="sk sk-dot"></div><div class="sk-col">${line(70)}${line(40)}</div><div class="sk sk-amt"></div></div>`;
+  return `<header class="top"><div class="top-row"><div class="sk sk-title"></div></div></header>
+    <main aria-label="Loading" aria-busy="true">
+      <section class="card">${line(30)}<div class="sk-gap"></div>${row()}${row()}${row()}${row()}</section>
+      <section class="card">${line(25)}<div class="sk-gap"></div>${line(90)}${line(60)}</section>
+    </main>`;
 }
 function viewMessage(title, text) {
   return `<main class="center-screen"><div class="card hero">${ic('receipt', 'hero-ic')}<h1>${title}</h1>
@@ -1191,6 +1205,10 @@ function itemRow(g) {
           <button data-action="editQtyStep" data-step="-1" aria-label="Less">${ic('minus')}</button><b>${esc(ui.editQty)}</b><button data-action="editQtyStep" data-step="1" aria-label="More">${ic('plus')}</button>
         </div></div>
       </div>
+      ${g.price >= 0 ? `<label class="switch-row edit-switch">
+        <span>Split with everyone<br><span class="muted small">Shared dishes like appetizers or a pitcher</span></span>
+        <input type="checkbox" data-action="everyone" data-key="${esc(g.key)}" ${g.splitAll ? 'checked' : ''}>
+      </label>` : '<p class="muted small">Negative lines (coupons) are taken off everyone automatically.</p>'}
       <div class="btn-row"><button class="btn" data-action="cancelEdit">Cancel</button><button class="btn primary" data-action="saveEdit">Save</button></div>
     </div>`;
   }
@@ -1240,18 +1258,15 @@ function receiptCheck(c) {
   return `<div class="alert check-warn"><div><b>Double-check the receipt.</b> ${issues.join(' ')} A line may have been missed or misread — tap an item to fix it.</div><button class="icon-btn" data-action="hideCheck" aria-label="Hide">${ic('x')}</button></div>`;
 }
 
+const importShown = () => (ui.importOpen === null ? !S.items.length : ui.importOpen);
+
 function hostItems(c) {
   const b = S.bill;
   const gs = groups();
-  return `${finalBanner()}
-  <section class="card">
-    <label class="lbl" for="title">Bill name</label>
-    <input id="title" class="inp" data-setting="title" data-enter="blur" value="${esc(rawTitle(b.title))}" placeholder="e.g. Sushi Friday" maxlength="60">
-  </section>
-
-  <section class="card">
-    <button class="card-head" data-action="toggleImport"><span>${ic('camera')} Scan receipt with ChatGPT</span>${ic(ui.importOpen ? 'minus' : 'plus', 'chev')}</button>
-    ${ui.importOpen ? `
+  const scanCard = `  <section class="card ${S.items.length ? 'scan-small' : 'scan-hero'}">
+    <button class="card-head" data-action="toggleImport"><span>${ic('camera')} ${S.items.length ? 'Scan another receipt' : 'Scan the receipt'}</span>${ic(importShown() ? 'minus' : 'plus', 'chev')}</button>
+    ${!S.items.length && importShown() ? '<p class="muted small scan-lead">Start here: ChatGPT reads the photo and fills in every item, the tax and the tip.</p>' : ''}
+    ${importShown() ? `
       <ol class="steps">
         <li><button class="btn small" data-action="copyPrompt">${ic('clipboard')} Copy prompt</button></li>
         <li>In ChatGPT, attach a photo of the receipt, paste the prompt and send. <a class="link" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></li>
@@ -1262,12 +1277,11 @@ function hostItems(c) {
       ${ui.manualPaste ? `
         <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
         <button class="btn full" data-action="importReceipt">Fill in items</button>` : ''}` : ''}
-  </section>
-
-  <section class="card">
+  </section>`;
+  const itemsCard = `  <section class="card">
     <h2>Items${S.items.length ? ` · ${S.items.length}` : ''}</h2>
     ${receiptCheck(c)}
-    <div class="list">${gs.map(itemRow).join('') || '<p class="empty">No items yet. Scan the receipt or add them below.</p>'}</div>
+    <div class="list">${gs.map(itemRow).join('') || `<div class="empty-state">${ic('receipt')}<p>No items yet. Scan the receipt above, or add them one by one.</p></div>`}</div>
     <div class="add-row">
       <input id="draftName" class="inp" data-model="draftName" data-enter="addItem" placeholder="Item" value="${esc(ui.draftName)}" maxlength="80">
       <input id="draftPrice" class="inp price" data-model="draftPrice" data-enter="addItem" placeholder="0.00" type="number" step="0.01" inputmode="decimal" value="${esc(ui.draftPrice)}">
@@ -1275,7 +1289,9 @@ function hostItems(c) {
     </div>
     <p class="hint">Tap an item to edit it or change the quantity.</p>
     ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}
-  </section>
+  </section>`;
+  return `${finalBanner()}
+  ${S.items.length ? itemsCard + scanCard : scanCard + itemsCard}
 
   <section class="card">
     <h2>Tax & tip</h2>
@@ -1337,7 +1353,6 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
         </span>
         ${priceCol(g)}
       </button>
-      ${host && !g.credit ? `<button class="everyone ${g.splitAll ? 'on' : ''}" data-action="everyone" data-key="${esc(g.key)}" aria-pressed="${g.splitAll}" aria-label="Split ${esc(g.name)} with everyone" title="Split with everyone">${ic('users')}</button>` : ''}
     </div>
     ${expanded && pid ? `<div class="slots">
       ${g.units.map((u, i) => {
@@ -1364,7 +1379,7 @@ function hostSplit(c) {
     <div class="chips wrap ${!active && S.people.length ? 'coach-chips' : ''}">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
         <button data-action="pickPerson" data-id="${p.id}" aria-pressed="${active === p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
         ${active === p.id && !p.is_host && isOpen() ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
-      </span>`).join('') || '<p class="empty">No one yet — tap Invite to show the QR code.</p>'}</div>
+      </span>`).join('') || `<div class="empty-state small">${ic('users')}<p>No one has joined yet.</p><button class="btn small primary" data-action="qr">${ic('qr')} Show QR code</button></div>`}</div>
     <div class="add-row">
       <input id="newPerson" class="inp" data-model="newPerson" data-enter="addPersonHost" placeholder="Add someone without a phone" value="${esc(ui.newPerson)}" maxlength="40">
       <button class="btn" data-action="addPersonHost">Add</button>
@@ -1384,11 +1399,12 @@ function hostSplit(c) {
       <h2>Items</h2>
       <label class="mini-switch"><span>Still open only</span><input type="checkbox" data-action="toggleOpenOnly" ${ui.openOnly ? 'checked' : ''}></label>
     </div>
-    <p class="muted small legend">${ic('users')} on the right splits an item with everyone.</p>
     <div class="list">${(() => {
       const activeHasPicks = active && S.claims.some((x) => x.person_id === active);
       const coachIdx = active && !activeHasPicks && isOpen() ? gs.findIndex((g) => !g.splitAll) : -1;
-      return gs.map((g, i) => claimRow(g, active, { host: true, coach: i === coachIdx })).join('') || `<p class="empty">${total ? 'Everything is picked.' : 'Add items first.'}</p>`;
+      return gs.map((g, i) => claimRow(g, active, { host: true, coach: i === coachIdx })).join('') || (total
+        ? `<div class="empty-state small">${ic('check')}<p>Everything is picked.</p></div>`
+        : `<div class="empty-state small">${ic('receipt')}<p>No items yet.</p><button class="btn small primary" data-action="goItems">Add items</button></div>`);
     })()}</div>
   </section>`;
 }
@@ -1474,8 +1490,9 @@ function viewHost() {
   return `<header class="top">
       <div class="top-row">
         <button class="icon-btn back" data-action="home" aria-label="Home">${ic('back')}</button>
-        <div class="title">${esc(billTitle())}</div>
-        ${themeBtn()}
+        ${ui.editingTitle
+          ? `<input id="titleEdit" class="title-input" data-setting="title" data-enter="blur" value="${esc(rawTitle(S.bill.title))}" placeholder="Name this bill" maxlength="60" aria-label="Bill name">`
+          : `<button class="title title-btn ${rawTitle(S.bill.title) ? '' : 'untitled'}" data-action="editTitle" aria-label="Rename bill">${esc(rawTitle(S.bill.title) || 'Name this bill')} ${ic('pencil', 'faint')}</button>`}
         <button class="btn small" data-action="qr">${ic('qr')} Invite</button>
       </div>
       <nav class="seg" role="tablist" aria-label="Steps"><span class="seg-pill" aria-hidden="true" style="--i:${Math.max(0, Object.keys(tabs).indexOf(ui.tab))}"></span>${Object.entries(tabs).map(([k, v], i) => `<button role="tab" aria-selected="${ui.tab === k}" class="${ui.tab === k ? 'on' : ''} ${stepDone[k] ? 'done' : ''}" data-action="tab" data-tab="${k}"><span class="step-n">${stepDone[k] ? ic('check') : i + 1}</span>${v}</button>`).join('')}</nav>
@@ -1493,8 +1510,10 @@ function viewJoin() {
   const others = S.people;
   return `${corner()}<main class="center-screen"><div class="card hero">
     ${ic('receipt', 'hero-ic')}
-    <h1>${esc(billTitle())}</h1>
-    ${open ? `<p class="muted">Pop in your name, then tap what you had.</p>
+    <p class="invite-line">${esc(hostName())} invited you to</p>
+    <h1>${esc(rawTitle(S.bill.title) || 'split the bill')}</h1>
+    <p class="muted small">${S.people.length} ${S.people.length === 1 ? 'person' : 'people'} so far${S.items.length ? ` · ${S.items.length} items` : ''}</p>
+    ${open ? `<p class="muted">Add your name, then tap what you had.</p>
       <input id="joinName" class="inp big" data-model="joinName" data-enter="join" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.joinName)}">
       ${ui.dupOf && personOf(ui.dupOf) ? `<div class="dup-box">
         <p>There's already a <b>${esc(personOf(ui.dupOf).name)}</b> on this bill. Is that you?</p>
@@ -1514,11 +1533,12 @@ function viewCheck(me, r) {
     ${ui.renaming === me.id ? renameBox() : ''}
     ${numEl('huge', amt, 'huge', true)}
     ${paid ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
-    ${breakdown(r)}
+    <button class="details-toggle" data-action="toggleDetails" aria-expanded="${ui.showDetails}">${ui.showDetails ? 'Hide details' : 'See details'} ${ic(ui.showDetails ? 'minus' : 'plus')}</button>
+    ${ui.showDetails ? breakdown(r) : ''}
     ${amt > 0 && !me.is_host ? (paid ? `
       <button class="btn ghost full small" data-action="iPaid">Mark as unpaid</button>` : `
-      ${pay().venmo ? `<button class="btn venmo full big" data-action="payVenmo">Pay ${money(amt)} with Venmo</button>
-      <p class="muted small venmo-note">The amount is copied too, in case Venmo doesn't fill it in.</p>` : ''}
+      ${pay().venmo ? `<button class="btn venmo full big" data-action="payVenmo">Pay ${money(amt)} to ${esc(hostName())}</button>
+      <p class="muted small venmo-to">on Venmo @${esc(pay().venmo)} · amount copied for you</p>` : ''}
       ${pay().zellePhone ? `<div class="zelle">
         <div class="zelle-head">Or Zelle <b>${esc(pay().zelleName)}</b></div>
         <button class="copy-row" data-action="copyText" data-text="${esc(zelleCopy())}" data-msg="${zelleIsEmail() ? 'Email copied' : 'Phone number copied'}"><span>${esc(pay().zellePhone)}</span><span class="copy">Copy</span></button>
@@ -1554,7 +1574,7 @@ function viewGuest() {
       <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
-        return gs.map((g, i) => claimRow(g, me.id, { coach: i === coachIdx })).join('') || '<p class="empty">Waiting for the host to add items…</p>';
+        return gs.map((g, i) => claimRow(g, me.id, { coach: i === coachIdx })).join('') || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
       })()}</div></section>
       <div class="btn-row person-tools">
         ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
@@ -1738,10 +1758,9 @@ function render() {
 }
 
 function afterRender() {
-  if (ui.focusTitle && S.bill) {
+  if (ui.focusTitle && S.bill && isHost()) {
     ui.focusTitle = false;
-    const t = document.getElementById('title');
-    if (t && !t.value) t.focus({ preventScroll: true });
+    if (!rawTitle(S.bill.title)) { ui.editingTitle = true; render(); document.getElementById('titleEdit')?.focus({ preventScroll: true }); }
   }
   // Springy feedback on whatever was just tapped
   if (ui.flash) {
@@ -1877,6 +1896,7 @@ document.addEventListener('change', (e) => {
   const k = e.target.dataset?.setting;
   if (!k || !S.bill || !isHost()) return;
   if (k === 'title') {
+    ui.editingTitle = false;
     const t = e.target.value.trim();
     renameRecent(S.billId, t);
     updateBill({ title: t });
@@ -1894,6 +1914,7 @@ document.addEventListener('keydown', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && ui.qrOpen) A.closeQr();
+  if (e.key === 'Escape' && e.target.id === 'titleEdit') { ui.editingTitle = false; render(); }
 });
 
 function start() {

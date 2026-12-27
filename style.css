@@ -2,7 +2,7 @@
   --bg: #f7f5f2;
   --card: #fffefc;
   --text: #22211f;
-  --muted: #8a857d;
+  --muted: #6b665e;
   --line: #ebe7e1;
   --soft: #f2efea;
   --primary: #2b2a27;
@@ -23,7 +23,7 @@
     --bg: #121211;
     --card: #1a1a18;
     --text: #efece6;
-    --muted: #8f8a82;
+    --muted: #a39e95;
     --line: #2a2926;
     --soft: #222220;
     --primary: #ece8e1;
@@ -43,7 +43,7 @@
     --bg: #121211;
     --card: #1a1a18;
     --text: #efece6;
-    --muted: #8f8a82;
+    --muted: #a39e95;
     --line: #2a2926;
     --soft: #222220;
     --primary: #ece8e1;
@@ -612,3 +612,45 @@ body.scrolled .top .title { font-size: 20px; }
 .person .x { min-width: 44px; min-height: 40px; display: grid; place-items: center; padding: 0 10px 0 2px; }
 .everyone { width: 52px; }
 .icon-btn { min-width: 44px; min-height: 44px; }
+
+/* ===== Design pass ===== */
+/* Title you can tap to rename */
+.title-btn { border: 0; background: none; padding: 0; text-align: left; color: var(--text); display: inline-flex; align-items: center; gap: 8px; min-width: 0; cursor: text; }
+.title-btn .ic.faint { width: 15px; height: 15px; flex-shrink: 0; }
+.title-btn.untitled { color: var(--muted); }
+.title-input { flex: 1; min-width: 0; font-family: var(--serif); font-size: 24px; border: 0; border-bottom: 1.5px solid var(--primary); background: transparent; padding: 2px 0; outline: none; color: var(--text); }
+.title-input::placeholder { color: var(--muted); }
+
+/* Scan card: big on a new bill, a slim row afterwards */
+.scan-hero { border: 1.5px solid color-mix(in srgb, var(--primary) 35%, var(--line)); }
+.scan-hero .card-head { font-size: 18px; }
+.scan-lead { margin-top: 8px; line-height: 1.45; }
+.scan-small { padding-top: 14px; padding-bottom: 14px; }
+.scan-small .card-head { font-size: 15px; font-weight: 500; }
+
+/* Pay screen */
+.details-toggle { align-self: center; display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; color: var(--muted); font-size: 14px; padding: 6px 10px; border-radius: 999px; }
+.details-toggle .ic { width: 14px; height: 14px; }
+.venmo-to { margin-top: -4px; }
+.invite-line { color: var(--muted); font-size: 15px; margin-bottom: -6px; }
+
+/* Empty states */
+.empty-state { text-align: center; padding: 22px 10px; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.empty-state .ic { width: 30px; height: 30px; opacity: .7; }
+.empty-state p { font-size: 15px; line-height: 1.4; }
+.empty-state.small { padding: 14px 8px; }
+.empty-state.waiting .ic { animation: bob 1.4s ease-in-out infinite alternate; }
+@keyframes bob { to { transform: translateY(-5px); } }
+
+/* Loading placeholders */
+.sk { height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--soft) 0%, color-mix(in srgb, var(--soft) 40%, var(--card)) 50%, var(--soft) 100%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; margin: 6px 0; }
+.sk-title { width: 45%; height: 24px; }
+.sk-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.sk-col { flex: 1; }
+.sk-dot { width: 26px; height: 26px; border-radius: 50%; flex-shrink: 0; }
+.sk-amt { width: 56px; height: 14px; }
+.sk-gap { height: 6px; }
+@keyframes shimmer { to { background-position: -200% 0; } }
+
+/* Edit panel switch */
+.edit-switch { padding: 4px 2px; }
