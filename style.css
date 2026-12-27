@@ -598,3 +598,17 @@ body.scrolled .top .title { font-size: 20px; }
 .merge-box .chips { margin-top: 8px; }
 .small-alert { font-size: 13px; margin-top: 10px; }
 .venmo-note { margin-top: -4px; }
+
+/* Long names never hide prices or buttons */
+.claim-name, .row-name, .pc-name, .slot-who, .done-title { overflow-wrap: anywhere; min-width: 0; }
+.person { max-width: 100%; }
+.person > button { min-width: 0; text-align: left; }
+.person > button, .pc-name { overflow-wrap: anywhere; }
+.pc-head { gap: 10px; }
+.pc-head .amt { flex-shrink: 0; }
+.claim-main { min-width: 0; }
+
+/* Comfortable tap targets */
+.person .x { min-width: 44px; min-height: 40px; display: grid; place-items: center; padding: 0 10px 0 2px; }
+.everyone { width: 52px; }
+.icon-btn { min-width: 44px; min-height: 44px; }

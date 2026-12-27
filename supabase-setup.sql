@@ -26,7 +26,7 @@ create table if not exists public.bill_secrets (
 -- Host PIN: only someone with the PIN can start new bills.
 create table if not exists public.bill_admin (
   id          int primary key default 1 check (id = 1),
-  create_pin  text not null
+  create_pin  text
 );
 
 create table if not exists public.bill_items (
@@ -112,8 +112,6 @@ drop policy if exists bill_people_status on public.bill_people;
 create policy bill_people_status on public.bill_people for update to anon, authenticated
   using (true) with check (true);
 drop policy if exists bill_items_share on public.bill_items;
-create policy bill_items_share on public.bill_items for update to anon, authenticated
-  using (public.bill_is_open(bill_id)) with check (public.bill_is_open(bill_id));
 
 -- ---------- Host-only actions (checked against the secret host key) ----------
 create or replace function public.bill_check_host(p_bill text, p_key text) returns void
@@ -126,20 +124,6 @@ end $$;
 
 drop function if exists public.bill_create(text, text, text);  -- old version without a PIN
 
-create or replace function public.bill_create(p_bill text, p_key text, p_title text, p_pin text) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  if not exists (select 1 from bill_admin where id = 1 and create_pin = p_pin) then
-    raise exception 'Wrong host PIN';
-  end if;
-  if length(p_bill) < 16 or length(p_key) < 24 then
-    raise exception 'Invalid bill id';
-  end if;
-  -- Housekeeping: bills older than 30 days delete themselves.
-  delete from bill_bills where created_at < now() - interval '30 days';
-  insert into bill_bills (id, title) values (p_bill, coalesce(left(p_title, 60), ''));
-  insert into bill_secrets (bill_id, host_key) values (p_bill, p_key);
-end $$;
 
 -- Deletes the whole bill (items, people, picks) for everyone.
 create or replace function public.bill_delete(p_bill text, p_key text) returns void
@@ -223,16 +207,15 @@ end $$;
 -- ---------- Permissions ----------
 grant usage on schema public to anon, authenticated;
 grant select on public.bill_bills, public.bill_items, public.bill_people, public.bill_claims to anon, authenticated;
-grant insert on public.bill_people to anon, authenticated;
+revoke insert on public.bill_people from anon, authenticated;
+grant insert (id, bill_id, name) on public.bill_people to anon, authenticated;
 revoke update on public.bill_people, public.bill_items, public.bill_bills from anon, authenticated;
 grant update (done, paid, name) on public.bill_people to anon, authenticated;
-grant update (shared) on public.bill_items to anon, authenticated;
 grant insert, delete on public.bill_claims to anon, authenticated;
 revoke all on public.bill_secrets from anon, authenticated;
 revoke all on public.bill_admin from anon, authenticated;
 grant execute on function
   public.bill_is_open(text),
-  public.bill_create(text, text, text, text),
   public.bill_delete(text, text),
   public.bill_clear_items(text, text),
   public.bill_host_bills(text),
@@ -308,7 +291,7 @@ create table if not exists public.bill_settings (
   accent       text check (accent ~ '^#[0-9a-fA-F]{6}$')
 );
 insert into public.bill_settings (id, venmo_user, zelle_name, zelle_phone)
-values (1, 'theDannyLin', 'Elaina Lei', '(917) 667-5727')
+values (1, '', '', '')
 on conflict (id) do nothing;
 alter table public.bill_settings enable row level security;
 drop policy if exists bill_settings_read on public.bill_settings;
@@ -316,19 +299,6 @@ create policy bill_settings_read on public.bill_settings for select to anon, aut
 revoke insert, update, delete on public.bill_settings from anon, authenticated;
 grant select on public.bill_settings to anon, authenticated;
 
-create or replace function public.bill_save_settings(p_pin text, p_patch jsonb) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  if not exists (select 1 from bill_admin where id = 1 and create_pin = p_pin) then
-    raise exception 'Wrong host PIN';
-  end if;
-  update bill_settings set
-    venmo_user  = coalesce(left(p_patch->>'venmo_user', 40), venmo_user),
-    zelle_name  = coalesce(left(p_patch->>'zelle_name', 60), zelle_name),
-    zelle_phone = coalesce(left(p_patch->>'zelle_phone', 40), zelle_phone),
-    accent      = coalesce(p_patch->>'accent', accent)
-  where id = 1;
-end $$;
 
 -- Hands out an open unit of a dish one phone at a time, so two people can't grab the same one.
 -- p_units is the dish's units in order of preference; returns the unit taken, or null if none are open.
@@ -351,8 +321,194 @@ begin
   return u;
 end $$;
 
-grant execute on function public.bill_save_settings(text, jsonb) to anon, authenticated;
 grant execute on function public.bill_take_unit(text, uuid[], uuid) to anon, authenticated;
+
+-- ---------- Added in v5: hashed PIN with lockout, locked finalized bills, safer cleanup ----------
+set search_path = public, extensions;
+
+alter table public.bill_admin add column if not exists pin_hash text;
+alter table public.bill_admin add column if not exists failed int not null default 0;
+alter table public.bill_admin add column if not exists locked_until timestamptz;
+alter table public.bill_admin alter column create_pin drop not null;
+-- Move an existing plain-text PIN to a hash, then forget the plain text
+update public.bill_admin set pin_hash = crypt(create_pin, gen_salt('bf')), create_pin = null
+  where pin_hash is null and coalesce(create_pin, '') <> '';
+
+-- Checks the PIN. 5 wrong tries locks PIN use for 15 minutes. Never raises, so failures are recorded.
+create or replace function public.bill_pin_ok(p_pin text) returns boolean
+language plpgsql security definer set search_path = public, extensions as $$
+declare a bill_admin;
+begin
+  select * into a from bill_admin where id = 1 for update;
+  if not found or a.pin_hash is null then return false; end if;
+  if a.locked_until is not null and a.locked_until > now() then return false; end if;
+  if crypt(coalesce(p_pin, ''), a.pin_hash) = a.pin_hash then
+    update bill_admin set failed = 0, locked_until = null where id = 1;
+    return true;
+  end if;
+  update bill_admin set
+    failed = case when a.failed + 1 >= 5 then 0 else a.failed + 1 end,
+    locked_until = case when a.failed + 1 >= 5 then now() + interval '15 minutes' else locked_until end
+  where id = 1;
+  return false;
+end $$;
+revoke execute on function public.bill_pin_ok(text) from public, anon, authenticated;
+
+create or replace function public.bill_pin_login(p_pin text) returns json
+language plpgsql security definer set search_path = public, extensions as $$
+declare ok boolean; lu timestamptz;
+begin
+  ok := bill_pin_ok(p_pin);
+  select locked_until into lu from bill_admin where id = 1;
+  return json_build_object('ok', ok, 'locked', lu is not null and lu > now(),
+    'wait', greatest(0, ceil(extract(epoch from (coalesce(lu, now()) - now())))::int));
+end $$;
+
+-- New bills: PIN-checked, host added in the same step, old bills cleaned up
+-- (finalized bills where someone still owes are kept up to 180 days)
+create or replace function public.bill_create(p_bill text, p_key text, p_title text, p_pin text, p_host_name text, p_host_id uuid) returns text
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not bill_pin_ok(p_pin) then
+    return case when (select locked_until from bill_admin where id = 1) > now() then 'locked' else 'wrong_pin' end;
+  end if;
+  if length(p_bill) < 16 or length(p_key) < 24 then raise exception 'Invalid bill id'; end if;
+  delete from bill_bills b
+  where (b.created_at < now() - interval '30 days'
+         and not (b.status = 'final' and exists (select 1 from bill_people p where p.bill_id = b.id and not p.is_host and not p.paid)))
+     or b.created_at < now() - interval '180 days';
+  insert into bill_bills (id, title) values (p_bill, coalesce(left(p_title, 60), ''));
+  insert into bill_secrets (bill_id, host_key) values (p_bill, p_key);
+  if p_host_id is not null then
+    insert into bill_people (id, bill_id, name, is_host)
+    values (p_host_id, p_bill, coalesce(nullif(left(trim(p_host_name), 40), ''), 'Host'), true);
+  end if;
+  return 'ok';
+end $$;
+
+create or replace function public.bill_host_bills(p_pin text)
+returns table (bill_id text, title text, status text, created_at timestamptz, host_key text)
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not bill_pin_ok(p_pin) then return; end if;
+  return query
+    select b.id, b.title, b.status, b.created_at, s.host_key
+    from bill_bills b join bill_secrets s on s.bill_id = b.id
+    order by b.created_at desc;
+end $$;
+
+drop function if exists public.bill_save_settings(text, jsonb);
+create function public.bill_save_settings(p_pin text, p_patch jsonb) returns text
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not bill_pin_ok(p_pin) then return 'wrong_pin'; end if;
+  update bill_settings set
+    venmo_user  = coalesce(left(p_patch->>'venmo_user', 40), venmo_user),
+    zelle_name  = coalesce(left(p_patch->>'zelle_name', 60), zelle_name),
+    zelle_phone = coalesce(left(p_patch->>'zelle_phone', 60), zelle_phone),
+    accent      = coalesce(p_patch->>'accent', accent)
+  where id = 1;
+  return 'ok';
+end $$;
+
+-- Finalized bills are locked: only reopening, the name and the color can change until reopened
+create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill)
+     and exists (select 1 from jsonb_object_keys(p_patch) k where k not in ('status', 'title', 'accent')) then
+    raise exception 'Reopen the bill to make changes';
+  end if;
+  update bill_bills set
+    title      = case when p_patch ? 'title' then left(coalesce(p_patch->>'title', ''), 60) else title end,
+    tax_type   = coalesce(p_patch->>'tax_type', tax_type),
+    tax_value  = coalesce((p_patch->>'tax_value')::numeric, tax_value),
+    tip_type   = coalesce(p_patch->>'tip_type', tip_type),
+    tip_value  = coalesce((p_patch->>'tip_value')::numeric, tip_value),
+    fee_type   = coalesce(p_patch->>'fee_type', fee_type),
+    fee_value  = coalesce((p_patch->>'fee_value')::numeric, fee_value),
+    disc_type  = coalesce(p_patch->>'disc_type', disc_type),
+    disc_value = coalesce((p_patch->>'disc_value')::numeric, disc_value),
+    accent     = coalesce(p_patch->>'accent', accent),
+    rounding   = coalesce(p_patch->>'rounding', rounding),
+    status     = coalesce(p_patch->>'status', status)
+  where id = p_bill;
+end $$;
+
+create or replace function public.bill_add_items(p_bill text, p_key text, p_items jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  insert into bill_items (id, bill_id, name, price, position, split_all, shared)
+  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0),
+         coalesce((e->>'split_all')::boolean, false), false
+  from jsonb_array_elements(p_items) e
+  on conflict (id) do update
+    set name = excluded.name, price = excluded.price, position = excluded.position, split_all = excluded.split_all
+    where bill_items.bill_id = p_bill;
+end $$;
+
+create or replace function public.bill_delete_item(p_bill text, p_key text, p_item uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  delete from bill_items where id = p_item and bill_id = p_bill;
+end $$;
+
+-- Deletes several units in one call (big groups)
+create or replace function public.bill_delete_items(p_bill text, p_key text, p_items uuid[]) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  delete from bill_items where bill_id = p_bill and id = any(p_items);
+end $$;
+
+create or replace function public.bill_clear_items(p_bill text, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  delete from bill_items where bill_id = p_bill;
+end $$;
+
+create or replace function public.bill_remove_person(p_bill text, p_key text, p_person uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  delete from bill_people where id = p_person and bill_id = p_bill;
+end $$;
+
+-- Coupons / negative lines are shared by everyone, so they never block auto-finalize
+create or replace function public.bill_try_finalize(p_bill text) returns int
+language plpgsql security definer set search_path = public as $$
+declare b bill_bills; wait int;
+begin
+  select * into b from bill_bills where id = p_bill for update;
+  if not found or b.status <> 'open' then return -1; end if;
+  if not exists (select 1 from bill_items where bill_id = p_bill) then return -1; end if;
+  if exists (select 1 from bill_items i where i.bill_id = p_bill and not i.split_all and i.price >= 0
+             and not exists (select 1 from bill_claims c where c.item_id = i.id)) then return -1; end if;
+  if not exists (select 1 from bill_people where bill_id = p_bill and not is_host) then return -1; end if;
+  if exists (select 1 from bill_people where bill_id = p_bill and not is_host and not done) then return -1; end if;
+  wait := 30 - floor(extract(epoch from (now() - b.last_activity)))::int;
+  if wait > 0 then return wait; end if;
+  update bill_bills set status = 'final' where id = p_bill;
+  return 0;
+end $$;
+
+revoke update (shared) on public.bill_items from anon, authenticated;
+grant execute on function
+  public.bill_pin_login(text),
+  public.bill_create(text, text, text, text, text, uuid),
+  public.bill_host_bills(text),
+  public.bill_save_settings(text, jsonb),
+  public.bill_delete_items(text, text, uuid[])
+to anon, authenticated;
 
 -- ---------- Live updates ----------
 do $$
@@ -367,18 +523,18 @@ begin
 end $$;
 
 -- ---------- Your host PIN ----------
--- First time: replace CHANGE-ME below with your own PIN (at least 4 characters), then Run.
+-- First time: replace CHANGE-ME below with your own PIN (at least 4 characters, longer is safer), then Run.
 -- Running this file again later without changing it keeps your current PIN.
 do $$
 declare new_pin text := 'CHANGE-ME';
 begin
   if new_pin = 'CHANGE-ME' then
-    if exists (select 1 from public.bill_admin) then return; end if;
+    if exists (select 1 from public.bill_admin where pin_hash is not null) then return; end if;
     raise exception 'Set your host PIN: replace CHANGE-ME at the bottom of this script with at least 4 characters, then Run again.';
   end if;
   if length(new_pin) < 4 then
     raise exception 'Host PIN must be at least 4 characters.';
   end if;
-  insert into public.bill_admin (id, create_pin) values (1, new_pin)
-  on conflict (id) do update set create_pin = excluded.create_pin;
+  insert into public.bill_admin (id, create_pin, pin_hash) values (1, null, crypt(new_pin, gen_salt('bf')))
+  on conflict (id) do update set pin_hash = excluded.pin_hash, create_pin = null, failed = 0, locked_until = null;
 end $$;
