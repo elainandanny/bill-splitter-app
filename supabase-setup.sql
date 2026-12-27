@@ -51,6 +51,17 @@ create table if not exists public.bill_claims (
   primary key (item_id, person_id)
 );
 
+-- ---------- Added in v2: done/paid status, host flag, shared items, fees & discounts ----------
+alter table public.bill_people add column if not exists done    boolean not null default false;
+alter table public.bill_people add column if not exists paid    boolean not null default false;
+alter table public.bill_people add column if not exists is_host boolean not null default false;
+alter table public.bill_items  add column if not exists shared    boolean not null default false;
+alter table public.bill_items  add column if not exists split_all boolean not null default false;
+alter table public.bill_bills  add column if not exists fee_type   text not null default 'dollar' check (fee_type in ('dollar','percent'));
+alter table public.bill_bills  add column if not exists fee_value  numeric(10,2) not null default 0;
+alter table public.bill_bills  add column if not exists disc_type  text not null default 'dollar' check (disc_type in ('dollar','percent'));
+alter table public.bill_bills  add column if not exists disc_value numeric(10,2) not null default 0;
+
 create index if not exists bill_items_bill_idx  on public.bill_items(bill_id);
 create index if not exists bill_people_bill_idx on public.bill_people(bill_id);
 create index if not exists bill_claims_bill_idx on public.bill_claims(bill_id);
@@ -94,6 +105,14 @@ create policy bill_claims_add on public.bill_claims for insert to anon, authenti
 
 create policy bill_claims_del on public.bill_claims for delete to anon, authenticated
   using (public.bill_is_open(bill_id));
+
+-- Friends can mark themselves done / paid, and mark items as shared (only those columns).
+drop policy if exists bill_people_status on public.bill_people;
+create policy bill_people_status on public.bill_people for update to anon, authenticated
+  using (true) with check (true);
+drop policy if exists bill_items_share on public.bill_items;
+create policy bill_items_share on public.bill_items for update to anon, authenticated
+  using (public.bill_is_open(bill_id)) with check (public.bill_is_open(bill_id));
 
 -- ---------- Host-only actions (checked against the secret host key) ----------
 create or replace function public.bill_check_host(p_bill text, p_key text) returns void
@@ -156,13 +175,17 @@ language plpgsql security definer set search_path = public as $$
 begin
   perform bill_check_host(p_bill, p_key);
   update bill_bills set
-    title     = coalesce(nullif(left(p_patch->>'title', 60), ''), title),
-    tax_type  = coalesce(p_patch->>'tax_type', tax_type),
-    tax_value = coalesce((p_patch->>'tax_value')::numeric, tax_value),
-    tip_type  = coalesce(p_patch->>'tip_type', tip_type),
-    tip_value = coalesce((p_patch->>'tip_value')::numeric, tip_value),
-    rounding  = coalesce(p_patch->>'rounding', rounding),
-    status    = coalesce(p_patch->>'status', status)
+    title      = coalesce(nullif(left(p_patch->>'title', 60), ''), title),
+    tax_type   = coalesce(p_patch->>'tax_type', tax_type),
+    tax_value  = coalesce((p_patch->>'tax_value')::numeric, tax_value),
+    tip_type   = coalesce(p_patch->>'tip_type', tip_type),
+    tip_value  = coalesce((p_patch->>'tip_value')::numeric, tip_value),
+    fee_type   = coalesce(p_patch->>'fee_type', fee_type),
+    fee_value  = coalesce((p_patch->>'fee_value')::numeric, fee_value),
+    disc_type  = coalesce(p_patch->>'disc_type', disc_type),
+    disc_value = coalesce((p_patch->>'disc_value')::numeric, disc_value),
+    rounding   = coalesce(p_patch->>'rounding', rounding),
+    status     = coalesce(p_patch->>'status', status)
   where id = p_bill;
 end $$;
 
@@ -171,11 +194,13 @@ create or replace function public.bill_add_items(p_bill text, p_key text, p_item
 language plpgsql security definer set search_path = public as $$
 begin
   perform bill_check_host(p_bill, p_key);
-  insert into bill_items (id, bill_id, name, price, position)
-  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0)
+  insert into bill_items (id, bill_id, name, price, position, split_all, shared)
+  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0),
+         coalesce((e->>'split_all')::boolean, false), coalesce((e->>'shared')::boolean, false)
   from jsonb_array_elements(p_items) e
   on conflict (id) do update
-    set name = excluded.name, price = excluded.price, position = excluded.position
+    set name = excluded.name, price = excluded.price, position = excluded.position,
+        split_all = excluded.split_all, shared = excluded.shared
     where bill_items.bill_id = p_bill;
 end $$;
 
@@ -197,6 +222,9 @@ end $$;
 grant usage on schema public to anon, authenticated;
 grant select on public.bill_bills, public.bill_items, public.bill_people, public.bill_claims to anon, authenticated;
 grant insert on public.bill_people to anon, authenticated;
+revoke update on public.bill_people, public.bill_items, public.bill_bills from anon, authenticated;
+grant update (done, paid) on public.bill_people to anon, authenticated;
+grant update (shared) on public.bill_items to anon, authenticated;
 grant insert, delete on public.bill_claims to anon, authenticated;
 revoke all on public.bill_secrets from anon, authenticated;
 revoke all on public.bill_admin from anon, authenticated;

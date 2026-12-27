@@ -1,7 +1,7 @@
 'use strict';
 
 /* ============================================================
-   SETTINGS — fill in the two Supabase values
+   SETTINGS
    (Supabase → your project → Project Settings → API)
    ============================================================ */
 const CONFIG = {
@@ -13,20 +13,22 @@ const CONFIG = {
 };
 
 const RECEIPT_PROMPT = `Read this receipt photo and reply with ONLY JSON (no other text) in exactly this format:
-{"items":[{"name":"Item name","price":0.00}],"tax":0.00,"tip":0.00}
+{"items":[{"name":"Item name","price":0.00}],"tax":0.00,"tip":0.00,"fees":0.00,"discount":0.00}
 
 Rules:
 - price = the line total for that item, in dollars.
 - If a line has a quantity above 1 (for example "2 Beer 12.00"), list each one separately with its share of the price: {"name":"Beer","price":6.00},{"name":"Beer","price":6.00}.
-- Do not include subtotal, total, tax, tip or payment lines in items.
+- Do not include subtotal, total, tax, tip, fee, discount or payment lines in items.
 - tax = total tax in dollars (0 if none).
-- tip = tip, gratuity or service charge in dollars (0 if none).
-- Discounts: list them as an item with a negative price.`;
+- tip = tip or gratuity in dollars (0 if none).
+- fees = service charges, delivery or other fees in dollars (0 if none).
+- discount = total discounts or coupons in dollars, as a positive number (0 if none).`;
 
 /* ============================================================ */
 
 const $app = document.getElementById('app');
 const $toast = document.getElementById('toast');
+const $undo = document.getElementById('undo');
 const configured = !CONFIG.SUPABASE_URL.includes('YOUR-') && !CONFIG.SUPABASE_ANON_KEY.includes('YOUR-');
 const sb = configured && window.supabase
   ? window.supabase.createClient(CONFIG.SUPABASE_URL, CONFIG.SUPABASE_ANON_KEY)
@@ -42,11 +44,36 @@ const store = {
 const S = { hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
 // Screen-only state
 const ui = {
-  tab: 'items', activePerson: null, openPerson: null,
+  tab: 'items', activePerson: null, openPerson: null, openOnly: false,
   draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
-  newPerson: '', joinName: '', pin: '', showPin: false, editing: null, editName: '', editPrice: '', editQty: '1',
+  newPerson: '', joinName: '', pin: '', hostName: '', showPin: false,
+  editing: null, editName: '', editPrice: '', editQty: '1',
   qrOpen: false, busy: false,
 };
+const pendingBillDeletes = new Set();
+
+/* ---------- icons (thin line) ---------- */
+const ICON = {
+  back: '<path d="m15 18-6-6 6-6"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM21 14v.01M14 21h.01M17 21h4v-4"/>',
+  camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
+  clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
+  receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8H8M16 12H8M13 16H8"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4M12 2v13"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/>',
+};
+const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
 
 /* ---------- helpers ---------- */
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -54,9 +81,13 @@ const num = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? n : 0;
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 const money = (n) => (n < -0.004 ? '-' : '') + '$' + Math.abs(round2(n)).toFixed(2);
 const isHost = () => !!S.hostKey;
-const nameOf = (id) => S.people.find((p) => p.id === id)?.name || '?';
+const isOpen = () => S.bill?.status === 'open';
+const personOf = (id) => S.people.find((p) => p.id === id);
+const nameOf = (id) => personOf(id)?.name || '?';
 const guestLink = () => `${location.origin}${location.pathname}?b=${S.billId}`;
 const phoneDigits = () => CONFIG.ZELLE_PHONE.replace(/\D/g, '');
+const initials = (name) => esc((String(name).trim()[0] || '?').toUpperCase());
+const needsSql = (e) => /could not find|column .* does not exist|schema cache/i.test(e?.message || '');
 
 function randId(len) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
@@ -77,12 +108,32 @@ function toast(msg) {
   $toast.textContent = msg;
   $toast.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $toast.classList.remove('show'), 2200);
+  toastTimer = setTimeout(() => $toast.classList.remove('show'), 2400);
 }
 function showErr(e) {
   console.error(e);
-  toast(e?.message ? `Error: ${e.message}` : 'Something went wrong');
+  if (needsSql(e)) toast('Run the latest Supabase SQL to turn this on');
+  else toast(e?.message ? `Error: ${e.message}` : 'Something went wrong');
 }
+
+/* Undo: the action happens right away; the bar offers a few seconds to take it back */
+let undoTimer = null;
+let pendingUndo = null;
+function finishUndo(run) {
+  clearTimeout(undoTimer);
+  const p = pendingUndo;
+  pendingUndo = null;
+  $undo.classList.remove('show');
+  if (p) Promise.resolve(run === 'undo' ? p.undo?.() : p.commit?.()).catch(showErr);
+}
+function offerUndo(msg, undo, commit) {
+  if (pendingUndo) finishUndo('commit');
+  pendingUndo = { undo, commit };
+  $undo.innerHTML = `<span>${esc(msg)}</span><button data-action="undo">${ic('undo')} Undo</button>`;
+  $undo.classList.add('show');
+  undoTimer = setTimeout(() => finishUndo('commit'), 5000);
+}
+
 async function copy(text, msg) {
   try {
     await navigator.clipboard.writeText(text);
@@ -102,7 +153,7 @@ async function share(data) {
   copy([data.text, data.url].filter(Boolean).join('\n'), 'Copied — paste it in a text');
 }
 
-/* Recent bills hosted on this phone */
+/* Bills this browser started (fallback when not logged in with the PIN) */
 function getRecent() {
   try { return JSON.parse(store.get('bs_recent') || '[]').filter((r) => store.get('bs_host_' + r.id)); } catch { return []; }
 }
@@ -110,25 +161,65 @@ function saveRecent(list) { store.set('bs_recent', JSON.stringify(list.slice(0, 
 function addRecent(id, title) { saveRecent([{ id, title, at: Date.now() }, ...getRecent().filter((r) => r.id !== id)]); }
 function renameRecent(id, title) { saveRecent(getRecent().map((r) => (r.id === id ? { ...r, title } : r))); }
 
+/* ---------- grouping ---------- */
+const itemById = (id) => S.items.find((i) => i.id === id);
+
+// Same name + same price = one group with a quantity. Each unit is still its own row in the database.
+function groups() {
+  const m = new Map();
+  for (const it of S.items) {
+    const key = it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2);
+    if (!m.has(key)) m.set(key, { key, name: it.name.trim(), price: num(it.price), units: [] });
+    m.get(key).units.push(it);
+  }
+  return [...m.values()].map((g) => ({ ...g, splitAll: g.units.every((u) => u.split_all), shared: g.units.some((u) => u.shared) }));
+}
+const groupByKey = (k) => groups().find((g) => g.key === k);
+
+// Who has a unit: everyone for "split with everyone" items, otherwise whoever tapped it
+function claimersOf(unitId) {
+  const it = itemById(unitId);
+  if (it?.split_all) return S.people.map((p) => p.id);
+  return S.claims.filter((c) => c.item_id === unitId && personOf(c.person_id)).map((c) => c.person_id);
+}
+
+function groupShares(g) {
+  const shares = new Map();
+  let open = 0;
+  for (const u of g.units) {
+    const ids = claimersOf(u.id);
+    if (!ids.length) open++;
+    for (const id of ids) shares.set(id, (shares.get(id) || 0) + 1 / ids.length);
+  }
+  return { shares, open };
+}
+function shareLabel(n) {
+  const r = Math.round(n * 100) / 100;
+  if (Math.abs(r - Math.round(r)) < 0.01) return Math.round(r) === 1 ? '' : ` ×${Math.round(r)}`;
+  const whole = Math.floor(r);
+  const frac = { '0.50': '½', '0.33': '⅓', '0.25': '¼', '0.67': '⅔', '0.75': '¾' }[(r - whole).toFixed(2)];
+  return frac ? ` ${whole || ''}${frac}` : ` ×${r}`;
+}
+
 /* ---------- money math ---------- */
 function calc() {
   const b = S.bill || {};
   const subtotal = S.items.reduce((s, i) => s + num(i.price), 0);
-  const tax = b.tax_type === 'percent' ? (subtotal * num(b.tax_value)) / 100 : num(b.tax_value);
-  const tip = b.tip_type === 'percent' ? (subtotal * num(b.tip_value)) / 100 : num(b.tip_value);
+  const part = (type, v) => (type === 'percent' ? (subtotal * num(v)) / 100 : num(v));
+  const tax = part(b.tax_type, b.tax_value);
+  const tip = part(b.tip_type, b.tip_value);
+  const fee = part(b.fee_type, b.fee_value);
+  const disc = part(b.disc_type, b.disc_value);
 
-  const personIds = new Set(S.people.map((p) => p.id));
   const byItem = {};
-  for (const c of S.claims) {
-    if (personIds.has(c.person_id)) (byItem[c.item_id] ||= []).push(c.person_id);
-  }
+  for (const it of S.items) byItem[it.id] = claimersOf(it.id);
 
   const persons = {};
-  for (const p of S.people) persons[p.id] = { person: p, lines: [], sub: 0, tax: 0, tip: 0, total: 0 };
+  for (const p of S.people) persons[p.id] = { person: p, lines: [], sub: 0, tax: 0, tip: 0, fee: 0, disc: 0, total: 0 };
 
   const unassigned = [];
   for (const it of S.items) {
-    const ids = byItem[it.id] || [];
+    const ids = byItem[it.id];
     if (!ids.length) { unassigned.push(it); continue; }
     const share = num(it.price) / ids.length;
     for (const id of ids) {
@@ -139,9 +230,8 @@ function calc() {
 
   for (const r of Object.values(persons)) {
     const f = subtotal ? r.sub / subtotal : 0;
-    r.tax = tax * f;
-    r.tip = tip * f;
-    let t = round2(r.sub + r.tax + r.tip);
+    r.tax = tax * f; r.tip = tip * f; r.fee = fee * f; r.disc = disc * f;
+    let t = round2(r.sub + r.tax + r.tip + r.fee - r.disc);
     if (b.rounding === 'person' && r.sub > 0) {
       const up = Math.ceil(t - 0.0001);
       r.tip += up - t;
@@ -151,8 +241,26 @@ function calc() {
   }
 
   const collected = Object.values(persons).reduce((s, r) => s + r.total, 0);
-  return { subtotal, tax, tip, total: subtotal + tax + tip, collected, byItem, persons, unassigned };
+  const owing = Object.values(persons).filter((r) => !r.person.is_host && r.total > 0);
+  const unpaid = owing.filter((r) => !r.person.paid);
+  return {
+    subtotal, tax, tip, fee, disc, total: subtotal + tax + tip + fee - disc, collected, byItem, persons, unassigned,
+    owing, unpaid, stillOwed: unpaid.reduce((s, r) => s + r.total, 0),
+  };
 }
+
+// Person's lines merged: "2× Cheeseburger", "Nachos ÷4"
+function personLines(r) {
+  const agg = new Map();
+  for (const l of r.lines) {
+    const k = `${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}`;
+    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, count: 0, amount: 0 };
+    a.count++; a.amount += l.amount;
+    agg.set(k, a);
+  }
+  return [...agg.values()];
+}
+const lineLabel = (a) => `${a.count > 1 ? a.count + '× ' : ''}${a.name}`;
 
 function parseReceipt(text) {
   const t = String(text)
@@ -163,6 +271,8 @@ function parseReceipt(text) {
     .replace(/[\u00A0\u2007\u202F]/g, ' ')                          // non-breaking spaces
     .replace(/,\s*([}\]])/g, '$1')                                  // trailing commas
     .trim();
+  const field = (k) => (t.match(new RegExp(`"${k}"\\s*:\\s*"?\\$?\\s*(-?\\d+(?:\\.\\d+)?)`, 'i')) || [])[1];
+
   // 1) Strict JSON
   let j = null;
   const a = t.indexOf('{');
@@ -179,15 +289,15 @@ function parseReceipt(text) {
       const p = obj.match(priceRe);
       if (n && p) found.push({ name: n[1].replace(/\\"/g, '"'), price: p[1] });
     }
-    const field = (k) => (t.match(new RegExp(`"${k}"\\s*:\\s*"?\\$?\\s*(-?\\d+(?:\\.\\d+)?)`, 'i')) || [])[1];
-    j = { items: found, tax: field('tax'), tip: field('tip') };
+    j = { items: found, tax: field('tax'), tip: field('tip'), fees: field('fees'), discount: field('discount') };
   }
 
+  const clean = (v) => round2(num(String(v ?? '').replace(/[$,\s]/g, '')));
   const items = j.items
-    .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: round2(num(String(x.price ?? '').replace(/[$,\s]/g, ''))) }))
+    .map((x) => ({ name: String(x.name ?? '').trim().slice(0, 80), price: clean(x.price) }))
     .filter((x) => x.name && x.price !== 0);
   if (!items.length) throw new Error('No items found');
-  return { items, tax: round2(num(j.tax)), tip: round2(num(j.tip)) };
+  return { items, tax: clean(j.tax), tip: clean(j.tip), fees: clean(j.fees ?? j.fee), discount: Math.abs(clean(j.discount)) };
 }
 
 const payNote = () => `${S.bill?.title || 'Bill'} split`;
@@ -210,11 +320,16 @@ async function load() {
   if (!b.data) { S.error = 'notfound'; S.bill = null; render(); return; }
   S.bill = b.data;
   S.items = (i.data || []).map((x) => ({ ...x, price: num(x.price) }));
-  S.people = p.data || [];
+  S.people = (p.data || []).sort((x, y) => (y.is_host ? 1 : 0) - (x.is_host ? 1 : 0));
   S.claims = c.data || [];
   S.error = null;
-  if (ui.activePerson && !S.people.some((x) => x.id === ui.activePerson)) ui.activePerson = null;
-  render();
+  if (ui.activePerson && !personOf(ui.activePerson)) ui.activePerson = null;
+  // Host in a new browser: recognize their own person on the bill
+  if (isHost() && !personOf(S.meId)) {
+    const hp = S.people.find((x) => x.is_host);
+    if (hp) { S.meId = hp.id; store.set('bs_me_' + id, hp.id); if (!ui.activePerson) ui.activePerson = hp.id; }
+  }
+  renderRemote();
 }
 
 // Host login: the PIN unlocks every bill (and its host key) in any browser
@@ -224,7 +339,6 @@ async function loadHostBills(pin) {
   const { data, error } = await sb.rpc('bill_host_bills', { p_pin: pin });
   if (error) {
     if (/wrong host pin/i.test(error.message)) { store.del('bs_pin'); S.hostBills = null; }
-    else if (/could not find the function/i.test(error.message)) toast('⚙️ Run the latest Supabase SQL to sync bills across browsers');
     else console.error(error);
     return false;
   }
@@ -253,6 +367,7 @@ function subscribe() {
     channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table }, refreshSoon);
   }
   channel.on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'bill_bills', filter: `id=eq.${id}` }, refreshSoon);
+  channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table: 'bill_bills' }, refreshSoon);
   channel.subscribe();
 }
 
@@ -262,19 +377,20 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 async function hostRpc(fn, args) {
   const { error } = await sb.rpc(fn, { p_bill: S.billId, p_key: S.hostKey, ...args });
-  if (error) { showErr(error); refreshSoon(); }
+  if (error) { showErr(error); refreshSoon(); return false; }
+  return true;
 }
 async function updateBill(patch) {
   Object.assign(S.bill, patch);
   render();
-  await hostRpc('bill_update', { p_patch: patch });
+  return hostRpc('bill_update', { p_patch: patch });
 }
-async function addPerson(name) {
+async function addPerson(name, extra = {}) {
   const id = uuid();
-  const p = { id, bill_id: S.billId, name: name.slice(0, 40), created_at: new Date().toISOString() };
+  const p = { id, bill_id: S.billId, name: name.slice(0, 40), created_at: new Date().toISOString(), done: false, paid: false, is_host: false, ...extra };
   S.people.push(p);
   render();
-  const { error } = await sb.from('bill_people').insert({ id, bill_id: S.billId, name: p.name });
+  const { error } = await sb.from('bill_people').insert({ id, bill_id: S.billId, name: p.name, ...extra });
   if (error) {
     S.people = S.people.filter((x) => x.id !== id);
     showErr(error);
@@ -283,54 +399,14 @@ async function addPerson(name) {
   }
   return p;
 }
-
-/* ---------- grouping ---------- */
-
-// Same name + same price = one group with a quantity. Each unit is still its own row in the database.
-function groups() {
-  const m = new Map();
-  for (const it of S.items) {
-    const key = it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2);
-    if (!m.has(key)) m.set(key, { key, name: it.name.trim(), price: num(it.price), units: [] });
-    m.get(key).units.push(it);
-  }
-  return [...m.values()];
+async function setPersonFlags(pid, patch) {
+  const p = personOf(pid);
+  if (!p) return;
+  Object.assign(p, patch);
+  render();
+  const { error } = await sb.from('bill_people').update(patch).eq('id', pid);
+  if (error) { showErr(error); refreshSoon(); }
 }
-const groupByKey = (k) => groups().find((g) => g.key === k);
-const claimersOf = (unitId) => S.claims.filter((c) => c.item_id === unitId && S.people.some((p) => p.id === c.person_id)).map((c) => c.person_id);
-
-// How much of a group each person has (1, 2, ½ …)
-function groupShares(g) {
-  const shares = new Map();
-  let open = 0;
-  for (const u of g.units) {
-    const ids = claimersOf(u.id);
-    if (!ids.length) open++;
-    for (const id of ids) shares.set(id, (shares.get(id) || 0) + 1 / ids.length);
-  }
-  return { shares, open };
-}
-function shareLabel(n) {
-  const r = Math.round(n * 100) / 100;
-  if (Math.abs(r - Math.round(r)) < 0.01) return Math.round(r) === 1 ? '' : ` ×${Math.round(r)}`;
-  const whole = Math.floor(r);
-  const frac = { '0.50': '½', '0.33': '⅓', '0.25': '¼', '0.67': '⅔', '0.75': '¾' }[(r - whole).toFixed(2)];
-  return frac ? ` ${whole || ''}${frac}` : ` ×${r}`;
-}
-
-// Person's lines merged: "2× Cheeseburger", "Milkshake ÷2"
-function personLines(r) {
-  const agg = new Map();
-  for (const l of r.lines) {
-    const k = `${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}`;
-    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, count: 0, amount: 0 };
-    a.count++; a.amount += l.amount;
-    agg.set(k, a);
-  }
-  return [...agg.values()];
-}
-const lineLabel = (a) => `${a.count > 1 ? a.count + '× ' : ''}${a.name}`;
-
 async function addClaim(itemId, pid) {
   S.claims.push({ bill_id: S.billId, item_id: itemId, person_id: pid });
   render();
@@ -343,44 +419,71 @@ async function removeClaim(itemId, pid) {
   const { error } = await sb.from('bill_claims').delete().eq('item_id', itemId).eq('person_id', pid);
   if (error) { showErr(error); refreshSoon(); }
 }
-async function clearPicks(pid) {
-  if (!pid) return;
-  if (S.bill.status !== 'open') { toast('🔒 This bill is finalized'); return; }
-  S.claims = S.claims.filter((c) => c.person_id !== pid);
+async function restoreClaims(claims) {
+  const rows = claims.filter((c) => itemById(c.item_id) && personOf(c.person_id))
+    .map((c) => ({ bill_id: S.billId, item_id: c.item_id, person_id: c.person_id }));
+  if (!rows.length) return;
+  S.claims.push(...rows);
   render();
-  const { error } = await sb.from('bill_claims').delete().eq('bill_id', S.billId).eq('person_id', pid);
+  const { error } = await sb.from('bill_claims').insert(rows);
   if (error) { showErr(error); refreshSoon(); }
+}
+async function restoreItems(units, claims) {
+  S.items.push(...units);
+  S.items.sort((a, b) => a.position - b.position);
+  render();
+  if (await hostRpc('bill_add_items', { p_items: units })) await restoreClaims(claims);
 }
 function claimPid() {
   const pid = isHost() ? ui.activePerson : S.meId;
-  if (!pid) { toast('👆 Tap a person first'); return null; }
-  if (S.bill.status !== 'open') { toast('🔒 This bill is finalized'); return null; }
+  if (!pid) { toast('Tap a person first'); return null; }
+  if (!isOpen()) { toast('This bill is finalized'); return null; }
   return pid;
+}
+async function clearPicks(pid) {
+  if (!pid) return;
+  if (!isOpen()) { toast('This bill is finalized'); return; }
+  const saved = S.claims.filter((c) => c.person_id === pid);
+  if (!saved.length) return;
+  S.claims = S.claims.filter((c) => c.person_id !== pid);
+  render();
+  const { error } = await sb.from('bill_claims').delete().eq('bill_id', S.billId).eq('person_id', pid);
+  if (error) { showErr(error); refreshSoon(); return; }
+  offerUndo(pid === S.meId && !isHost() ? 'Your picks were cleared' : `Cleared ${nameOf(pid)}'s picks`, () => restoreClaims(saved));
 }
 
 /* ---------- actions (buttons use data-action="name") ---------- */
 const A = {
+  undo() { finishUndo('undo'); },
+
   async newBill() {
     const pin = (store.get('bs_pin') || ui.pin).trim();
     if (!pin) { A.showPinBox(); return; }
+    const hostName = (store.get('bs_host_name') || ui.hostName).trim();
+    if (!hostName) { toast('Add your name first'); document.getElementById('hostName')?.focus(); return; }
     ui.busy = true; render();
     const id = randId(20);
     const key = randId(32);
     const title = `Dinner ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
     const { error } = await sb.rpc('bill_create', { p_bill: id, p_key: key, p_title: title, p_pin: pin });
-    ui.busy = false;
     if (error) {
+      ui.busy = false;
       if (/wrong host pin/i.test(error.message)) {
         store.del('bs_pin'); ui.pin = ''; ui.showPin = true; render();
-        toast('🔒 Wrong PIN — try again');
-      } else if (/could not find the function|does not exist/i.test(error.message)) {
-        render(); toast('⚙️ Run the updated supabase-setup.sql in Supabase first');
+        toast('Wrong PIN — try again');
       } else { showErr(error); render(); }
       return;
     }
-    store.set('bs_pin', pin); ui.pin = ''; ui.showPin = false;
+    store.set('bs_pin', pin); store.set('bs_host_name', hostName);
+    ui.pin = ''; ui.showPin = false; ui.hostName = '';
     store.set('bs_host_' + id, key);
     addRecent(id, title);
+    // Put the host on the bill automatically
+    const pid = uuid();
+    const { error: pErr } = await sb.from('bill_people').insert({ id: pid, bill_id: id, name: hostName, is_host: true });
+    if (pErr) await sb.from('bill_people').insert({ id: pid, bill_id: id, name: hostName }); // before the latest SQL
+    store.set('bs_me_' + id, pid);
+    ui.busy = false;
     history.pushState(null, '', '?b=' + id);
     ui.tab = 'items'; ui.importOpen = true;
     start();
@@ -389,29 +492,28 @@ const A = {
   showPinBox() { ui.showPin = true; render(); document.getElementById('pin')?.focus(); },
   async unlock() {
     const pin = ui.pin.trim();
-    if (!pin) { toast('🔒 Enter your host PIN'); return; }
+    if (!pin) { toast('Enter your host PIN'); return; }
     ui.busy = true; render();
     const ok = await loadHostBills(pin);
     ui.busy = false;
-    if (ok) { ui.pin = ''; ui.showPin = false; toast('🔓 Welcome back'); }
-    else if (!store.get('bs_pin')) toast('🔒 Wrong PIN — try again');
+    if (ok) { ui.pin = ''; ui.showPin = false; toast('Welcome back'); }
+    else if (!store.get('bs_pin')) toast('Wrong PIN — try again');
     render();
   },
-  async deleteBill(d) {
-    const r = homeBills().find((x) => x.id === d.id);
-    if (!confirm(`Delete "${r ? r.title : 'this bill'}" for everyone?\n\nFriends' links will stop working. This can't be undone.`)) return;
-    const { error } = await sb.rpc('bill_delete', { p_bill: d.id, p_key: store.get('bs_host_' + d.id) });
-    // "Only the host" also happens when the bill already expired, so it's safe to drop it from the list
-    if (error && !/only the host/i.test(error.message)) {
-      if (/could not find the function/i.test(error.message)) toast('⚙️ Run the updated supabase-setup.sql in Supabase first');
-      else showErr(error);
-      return;
-    }
-    saveRecent(getRecent().filter((x) => x.id !== d.id));
-    if (S.hostBills) S.hostBills = S.hostBills.filter((b) => b.bill_id !== d.id);
-    store.del('bs_host_' + d.id);
+  deleteBill(d) {
+    const key = store.get('bs_host_' + d.id);
+    pendingBillDeletes.add(d.id);
     render();
-    toast('🗑️ Bill deleted');
+    offerUndo('Bill deleted', () => { pendingBillDeletes.delete(d.id); render(); }, async () => {
+      const { error } = await sb.rpc('bill_delete', { p_bill: d.id, p_key: key });
+      pendingBillDeletes.delete(d.id);
+      // "Only the host" also happens when the bill already expired
+      if (error && !/only the host/i.test(error.message)) { showErr(error); render(); return; }
+      saveRecent(getRecent().filter((x) => x.id !== d.id));
+      if (S.hostBills) S.hostBills = S.hostBills.filter((b) => b.bill_id !== d.id);
+      store.del('bs_host_' + d.id);
+      render();
+    });
   },
   home() { history.pushState(null, '', location.pathname); start(); },
   retry() { start(); },
@@ -422,8 +524,8 @@ const A = {
   async addItem() {
     const name = ui.draftName.trim();
     const price = parseFloat(ui.draftPrice);
-    if (!name || !Number.isFinite(price)) { toast('✏️ Add a name and a price'); return; }
-    const it = { id: uuid(), name, price: round2(price), position: S.items.length };
+    if (!name || !Number.isFinite(price)) { toast('Add a name and a price'); return; }
+    const it = { id: uuid(), name, price: round2(price), position: S.items.length, split_all: false, shared: false };
     S.items.push(it);
     ui.draftName = ''; ui.draftPrice = '';
     render();
@@ -446,7 +548,7 @@ const A = {
     const name = ui.editName.trim();
     const price = parseFloat(ui.editPrice);
     const qty = Math.min(50, Math.max(1, parseInt(ui.editQty, 10) || 1));
-    if (!g || !name || !Number.isFinite(price)) { toast('✏️ Add a name and a price'); return; }
+    if (!g || !name || !Number.isFinite(price)) { toast('Add a name and a price'); return; }
     const units = [...g.units];
     const toDelete = [];
     while (units.length > qty) { // drop unclaimed ones first
@@ -458,7 +560,7 @@ const A = {
     for (const u of units) { u.name = name; u.price = round2(price); }
     const added = [];
     let pos = S.items.length;
-    while (units.length + added.length < qty) added.push({ id: uuid(), name, price: round2(price), position: pos++ });
+    while (units.length + added.length < qty) added.push({ id: uuid(), name, price: round2(price), position: pos++, split_all: g.splitAll, shared: g.shared });
     const del = new Set(toDelete.map((u) => u.id));
     S.items = S.items.filter((i) => !del.has(i.id)).concat(added);
     S.claims = S.claims.filter((c) => !del.has(c.item_id));
@@ -470,33 +572,45 @@ const A = {
   async deleteGroup(d) {
     const g = groupByKey(d.key);
     if (!g) return;
-    if (g.units.length > 1 && !confirm(`Remove all ${g.units.length} ${g.name}?`)) return;
-    const del = new Set(g.units.map((u) => u.id));
-    S.items = S.items.filter((x) => !del.has(x.id));
-    S.claims = S.claims.filter((c) => !del.has(c.item_id));
+    const ids = new Set(g.units.map((u) => u.id));
+    const units = g.units.map((u) => ({ ...u }));
+    const claims = S.claims.filter((c) => ids.has(c.item_id));
+    S.items = S.items.filter((x) => !ids.has(x.id));
+    S.claims = S.claims.filter((c) => !ids.has(c.item_id));
+    if (ui.editing === g.key) ui.editing = null;
     render();
-    for (const u of g.units) await hostRpc('bill_delete_item', { p_item: u.id });
+    for (const u of units) await hostRpc('bill_delete_item', { p_item: u.id });
+    offerUndo(`Removed ${units.length > 1 ? units.length + '× ' : ''}${g.name}`, () => restoreItems(units, claims));
   },
   async clearItems() {
-    if (!confirm(`Remove all ${S.items.length} items?\n\nEveryone's picks will be cleared too.`)) return;
+    const units = S.items.map((u) => ({ ...u }));
+    const claims = [...S.claims];
     S.items = []; S.claims = [];
     render();
-    toast('🧹 Items cleared');
-    await hostRpc('bill_clear_items', {});
+    if (await hostRpc('bill_clear_items', {})) offerUndo(`Cleared ${units.length} items`, () => restoreItems(units, claims));
   },
-  async resetMine() {
-    if (!confirm('Clear everything you picked and start over?')) return;
-    await clearPicks(S.meId);
-    toast('↺ Cleared — tap your items again');
+  async everyone(d) {
+    const g = groupByKey(d.key);
+    if (!g) return;
+    if (!isOpen()) { toast('This bill is finalized'); return; }
+    const on = !g.splitAll;
+    for (const u of g.units) u.split_all = on;
+    render();
+    toast(on ? `${g.name} is split with everyone` : `${g.name} is back to tap-to-claim`);
+    await hostRpc('bill_add_items', { p_items: g.units });
   },
-  async resetPerson() {
-    const pid = ui.activePerson;
-    if (!pid || !confirm(`Clear everything ${nameOf(pid)} picked?`)) return;
-    await clearPicks(pid);
-    toast(`↺ Cleared ${nameOf(pid)}'s picks`);
+  async toggleShared(d) {
+    const g = groupByKey(d.key);
+    if (!g || !isOpen()) return;
+    const on = !g.shared;
+    for (const u of g.units) u.shared = on;
+    render();
+    const { error } = await sb.from('bill_items').update({ shared: on }).in('id', g.units.map((u) => u.id));
+    if (error) { showErr(error); refreshSoon(); }
   },
+  toggleOpenOnly() { ui.openOnly = !ui.openOnly; render(); },
   toggleImport() { ui.importOpen = !ui.importOpen; render(); },
-  copyPrompt() { copy(RECEIPT_PROMPT, '📋 Prompt copied — now open ChatGPT'); },
+  copyPrompt() { copy(RECEIPT_PROMPT, 'Prompt copied — now open ChatGPT'); },
   async pasteReceipt() {
     let text = '';
     try { text = await navigator.clipboard.readText(); } catch { text = ''; }
@@ -512,21 +626,23 @@ const A = {
   showManual() { ui.manualPaste = !ui.manualPaste; render(); },
   async importReceipt() {
     let r;
-    try { r = parseReceipt(ui.importText); } catch { ui.importOpen = true; render(); toast("😕 Couldn't find any items — copy ChatGPT's whole reply"); return; }
+    try { r = parseReceipt(ui.importText); } catch { ui.importOpen = true; render(); toast("Couldn't find any items — copy ChatGPT's whole reply"); return; }
     const start = S.items.length;
-    const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k }));
+    const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k, split_all: false, shared: false }));
     S.items.push(...its);
     ui.importText = ''; ui.importOpen = false; ui.manualPaste = false;
     render();
-    toast(`✨ Added ${its.length} items`);
+    toast(`Added ${its.length} items`);
     await hostRpc('bill_add_items', { p_items: its });
     const patch = {};
     if (r.tax > 0) Object.assign(patch, { tax_type: 'dollar', tax_value: r.tax });
     if (r.tip > 0) Object.assign(patch, { tip_type: 'dollar', tip_value: r.tip });
+    if (r.fees > 0) Object.assign(patch, { fee_type: 'dollar', fee_value: r.fees });
+    if (r.discount > 0) Object.assign(patch, { disc_type: 'dollar', disc_value: r.discount });
     if (Object.keys(patch).length) await updateBill(patch);
   },
 
-  // Tax & tip
+  // Tax, tip, fees
   setOpt(d) { updateBill({ [d.key]: d.val }); },
   setTip(d) { updateBill({ tip_type: 'percent', tip_value: num(d.pct) }); },
   toggleRounding() { updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
@@ -541,17 +657,30 @@ const A = {
     if (p) { ui.activePerson = p.id; render(); }
   },
   async removePerson(d) {
-    if (!confirm(`Remove ${nameOf(d.id)} from this bill?`)) return;
-    S.people = S.people.filter((p) => p.id !== d.id);
+    const p = personOf(d.id);
+    if (!p) return;
+    const saved = { ...p };
+    const claims = S.claims.filter((c) => c.person_id === d.id);
+    S.people = S.people.filter((x) => x.id !== d.id);
     S.claims = S.claims.filter((c) => c.person_id !== d.id);
     ui.activePerson = null;
     render();
-    await hostRpc('bill_remove_person', { p_person: d.id });
+    if (!(await hostRpc('bill_remove_person', { p_person: d.id }))) return;
+    offerUndo(`Removed ${saved.name}`, async () => {
+      S.people.push(saved);
+      render();
+      const row = { id: saved.id, bill_id: S.billId, name: saved.name };
+      if (saved.is_host) row.is_host = true;
+      const { error } = await sb.from('bill_people').insert(row);
+      if (error) { showErr(error); refreshSoon(); return; }
+      await restoreClaims(claims);
+    });
   },
   // Tap a row: single item toggles; a group with quantity adds one more
   async tapGroup(d) {
-    const pid = claimPid();
     const g = groupByKey(d.key);
+    if (g?.splitAll) { toast('This one is split with everyone'); return; }
+    const pid = claimPid();
     if (!pid || !g) return;
     if (g.units.length === 1) {
       const u = g.units[0];
@@ -564,7 +693,7 @@ const A = {
     const g = groupByKey(d.key);
     if (!pid || !g) return;
     const free = g.units.filter((u) => !claimersOf(u.id).includes(pid));
-    if (!free.length) { toast(`That's all ${g.units.length} 😅`); return; }
+    if (!free.length) { toast(`That's all ${g.units.length}`); return; }
     free.sort((a, b) => claimersOf(a.id).length - claimersOf(b.id).length); // unclaimed first, then share
     await addClaim(free[0].id, pid);
   },
@@ -575,43 +704,75 @@ const A = {
     const mine = g.units.filter((u) => claimersOf(u.id).includes(pid));
     if (mine.length) await removeClaim(mine[mine.length - 1].id, pid);
   },
+  resetMine() { return clearPicks(S.meId); },
+  resetPerson() { return clearPicks(ui.activePerson); },
+  toggleDone() {
+    const me = personOf(S.meId);
+    if (!me) return;
+    setPersonFlags(me.id, { done: !me.done });
+    if (!me.done) toast('Picks unlocked — tap away');
+  },
 
   // Invite
   qr() { ui.qrOpen = true; render(); },
   closeQr() { ui.qrOpen = false; render(); },
-  copyLink() { copy(guestLink(), '🔗 Link copied'); },
-  shareLink() { share({ title: S.bill.title, text: `🧾 Tap what you had for ${S.bill.title}:`, url: guestLink() }); },
+  copyLink() { copy(guestLink(), 'Link copied'); },
+  shareLink() { share({ title: S.bill.title, text: `Tap what you had for ${S.bill.title}:`, url: guestLink() }); },
 
-  // Totals
+  // Totals and payments
   togglePerson(d) { ui.openPerson = ui.openPerson === d.id ? null : d.id; render(); },
+  togglePaid(d) {
+    const p = personOf(d.id);
+    if (p) setPersonFlags(p.id, { paid: !p.paid });
+  },
+  iPaid() {
+    const me = personOf(S.meId);
+    if (!me) return;
+    setPersonFlags(me.id, { paid: !me.paid });
+    if (!me.paid) toast('Marked as unpaid');
+  },
   sharePerson(d) {
     const r = calc().persons[d.id];
     if (!r) return;
     const lines = personLines(r).map((a) => `• ${lineLabel(a)}${a.split > 1 ? ` (split ${a.split} ways)` : ''}: ${money(a.amount)}`).join('\n');
+    const extras = [`Tax ${money(r.tax)}`, `Tip ${money(r.tip)}`];
+    if (r.fee) extras.push(`Fees ${money(r.fee)}`);
+    if (r.disc) extras.push(`Discount -${money(r.disc)}`);
     const text = [
-      `🧾 ${r.person.name}, your share of ${S.bill.title} is ${money(r.total)}`,
+      `${r.person.name}, your share of ${S.bill.title} is ${money(r.total)}`,
       lines,
-      `Tax ${money(r.tax)} · Tip ${money(r.tip)}`,
+      extras.join(' · '),
       '',
-      `💸 Venmo: ${venmoLink(r.total, payNote())}`,
-      `🏦 Zelle: ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
+      `Venmo: ${venmoLink(r.total, payNote())}`,
+      `Zelle: ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
       '',
       `Your check: ${guestLink()}`,
     ].join('\n');
     share({ text });
   },
+  nudge() {
+    const c = calc();
+    if (!c.unpaid.length) { toast('Everyone has paid'); return; }
+    const text = [
+      `Quick reminder for ${S.bill.title}:`,
+      ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}: ${venmoLink(r.total, payNote())}`),
+      '',
+      `Or Zelle ${CONFIG.ZELLE_NAME} ${CONFIG.ZELLE_PHONE}`,
+      `Details: ${guestLink()}`,
+    ].join('\n');
+    share({ text });
+  },
   async finalize() {
     const c = calc();
-    if (c.unassigned.length && !confirm(`${c.unassigned.length} item(s) haven't been claimed by anyone. Finalize anyway?`)) return;
-    await updateBill({ status: 'final' });
-    toast('🚀 Sent! Everyone now sees their total');
+    if (!(await updateBill({ status: 'final' }))) return;
+    offerUndo(c.unassigned.length ? `Sent — ${c.unassigned.length} item(s) weren't picked` : 'Sent! Everyone sees their total', () => updateBill({ status: 'open' }));
   },
   reopen() { updateBill({ status: 'open' }); },
 
   // Guest
   async join() {
     const name = ui.joinName.trim();
-    if (!name) { toast('✏️ Type your name'); return; }
+    if (!name) { toast('Type your name'); return; }
     const p = await addPerson(name);
     if (p) { S.meId = p.id; store.set('bs_me_' + S.billId, p.id); ui.joinName = ''; render(); }
   },
@@ -621,20 +782,19 @@ const A = {
 };
 
 /* ---------- views ---------- */
-const sumLine = (label, n) => `<div class="sum"><span>${label}</span><span>${money(n)}</span></div>`;
-const initials = (name) => esc((name.trim()[0] || '?').toUpperCase());
+const sumLine = (label, n, cls = '') => `<div class="sum ${cls}"><span>${label}</span><span>${money(n)}</span></div>`;
 
 function viewSetup() {
   return `<main class="center-screen"><div class="card hero">
-    <div class="emoji">🔧</div><h1>Almost ready</h1>
+    ${ic('receipt', 'hero-ic')}<h1>Almost ready</h1>
     <p class="muted">Add your Supabase Project URL and anon key at the top of <b>app.js</b>, then reload.</p>
   </div></main>`;
 }
 function viewLoading() {
-  return `<main class="center-screen"><div class="loader">🧾</div></main>`;
+  return `<main class="center-screen"><div class="spinner" aria-label="Loading"></div></main>`;
 }
 function viewMessage(title, text) {
-  return `<main class="center-screen"><div class="card hero"><div class="emoji">🤔</div><h1>${title}</h1>
+  return `<main class="center-screen"><div class="card hero">${ic('receipt', 'hero-ic')}<h1>${title}</h1>
     <p class="muted">${text}</p>
     <button class="btn full" data-action="retry">Try again</button>
     <button class="btn ghost full" data-action="home">Home</button></div></main>`;
@@ -642,24 +802,31 @@ function viewMessage(title, text) {
 
 // Bills from the server when logged in with the PIN, otherwise this browser's list
 function homeBills() {
-  if (S.hostBills) return S.hostBills.map((b) => ({ id: b.bill_id, title: b.title, at: b.created_at, final: b.status === 'final' }));
-  return getRecent();
+  const list = S.hostBills
+    ? S.hostBills.map((b) => ({ id: b.bill_id, title: b.title, at: b.created_at, final: b.status === 'final' }))
+    : getRecent();
+  return list.filter((b) => !pendingBillDeletes.has(b.id));
 }
+
+const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
 
 function viewHome() {
   const hasPin = !!store.get('bs_pin');
   const bills = homeBills();
-  const startBtn = `<button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Start a new bill'}</button>`;
+  const needName = !store.get('bs_host_name');
+  const startBtn = `${needName ? `<input id="hostName" class="inp big" data-model="hostName" data-enter="newBill" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.hostName)}">` : ''}
+    <button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Start a new bill'}</button>`;
   const pinBox = `
     <input id="pin" class="inp big" data-model="pin" data-enter="unlock" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
     <button class="btn primary full big" data-action="unlock" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Unlock'}</button>`;
   return `<main class="center-screen">
     <div class="card hero home-hero">
-      <div class="emoji">🧾</div>
+      ${ic('receipt', 'hero-ic')}
       <h1>Split it.</h1>
       ${hasPin ? `
         <p class="muted">Snap the receipt, share a QR code, everyone taps what they had.</p>
-        ${startBtn}` : ui.showPin ? `
+        ${startBtn}
+        ${!isStandalone() ? '<p class="muted small">Tip: in Safari, tap Share → Add to Home Screen to open this like an app.</p>' : ''}` : ui.showPin ? `
         <p class="muted">Enter your host PIN to see your bills on this device.</p>
         ${pinBox}
         <button class="btn ghost full small" data-action="hidePinBox">Cancel</button>` : `
@@ -669,15 +836,15 @@ function viewHome() {
     ${bills.length && (hasPin || !ui.showPin) ? `<section class="card"><h2>Your bills</h2><div class="list">
       ${bills.map((r) => `<div class="row">
         <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name">${esc(r.title)}${r.final ? ' <span class="muted small">· finalized</span>' : ''}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
-        <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">🗑️</button>
+        <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">${ic('trash')}</button>
       </div>`).join('')}
     </div></section>` : ''}
   </main>`;
 }
 
 function finalBanner() {
-  if (S.bill.status !== 'final') return '';
-  return `<div class="banner"><span>✅ Finalized — everyone sees their total</span><button class="btn small" data-action="reopen">Reopen</button></div>`;
+  if (isOpen()) return '';
+  return `<div class="banner"><span>${ic('check')} Finalized — everyone sees their total</span><button class="btn small" data-action="reopen">Reopen</button></div>`;
 }
 
 function priceCol(g) {
@@ -693,7 +860,7 @@ function itemRow(g) {
       <div class="edit-line">
         <label class="mini"><span>Price each</span><input id="editPrice" class="inp" data-model="editPrice" data-enter="saveEdit" type="number" step="0.01" inputmode="decimal" value="${esc(ui.editPrice)}"></label>
         <div class="mini"><span>Qty</span><div class="stepper big">
-          <button data-action="editQtyStep" data-step="-1" aria-label="Less">−</button><b>${esc(ui.editQty)}</b><button data-action="editQtyStep" data-step="1" aria-label="More">+</button>
+          <button data-action="editQtyStep" data-step="-1" aria-label="Less">${ic('minus')}</button><b>${esc(ui.editQty)}</b><button data-action="editQtyStep" data-step="1" aria-label="More">${ic('plus')}</button>
         </div></div>
       </div>
       <div class="btn-row"><button class="btn" data-action="cancelEdit">Cancel</button><button class="btn primary" data-action="saveEdit">Save</button></div>
@@ -701,15 +868,27 @@ function itemRow(g) {
   }
   return `<div class="row">
     <button class="row-main" data-action="editItem" data-key="${esc(g.key)}">
-      <span class="row-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
+      <span class="row-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}${g.splitAll ? ' <span class="tag">Everyone</span>' : ''}</span>
       ${priceCol(g)}
     </button>
-    <button class="icon-btn" data-action="deleteGroup" data-key="${esc(g.key)}" aria-label="Delete ${esc(g.name)}">✕</button>
+    <button class="icon-btn" data-action="deleteGroup" data-key="${esc(g.key)}" aria-label="Delete ${esc(g.name)}">${ic('x')}</button>
   </div>`;
 }
 
 function opt(key, val, label) {
   return `<button class="${S.bill[key] === val ? 'on' : ''}" data-action="setOpt" data-key="${key}" data-val="${val}">${label}</button>`;
+}
+function moneyField(id, label, typeKey, valueKey, amount, hint = '', extra = '') {
+  const b = S.bill;
+  return `<div class="field">
+    <label class="lbl" for="${id}">${label}</label>
+    <div class="inline">
+      <div class="toggle">${opt(typeKey, 'dollar', '$')}${opt(typeKey, 'percent', '%')}</div>
+      <input id="${id}" class="inp" data-setting="${valueKey}" data-enter="blur" type="number" step="0.01" inputmode="decimal" placeholder="0" value="${num(b[valueKey]) || ''}">
+      <span class="muted calc">${money(amount)}</span>
+    </div>
+    ${hint ? `<p class="muted small field-hint">${hint}</p>` : ''}${extra}
+  </div>`;
 }
 
 function hostItems(c) {
@@ -722,14 +901,14 @@ function hostItems(c) {
   </section>
 
   <section class="card">
-    <button class="card-head" data-action="toggleImport"><span>📸 Scan receipt with ChatGPT</span><span class="chev">${ui.importOpen ? '−' : '+'}</span></button>
+    <button class="card-head" data-action="toggleImport"><span>${ic('camera')} Scan receipt with ChatGPT</span>${ic(ui.importOpen ? 'minus' : 'plus', 'chev')}</button>
     ${ui.importOpen ? `
       <ol class="steps">
-        <li><button class="btn small" data-action="copyPrompt">📋 Copy prompt</button></li>
-        <li>In ChatGPT, attach a photo of the receipt, paste the prompt and send. <a class="link" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT ↗</a></li>
+        <li><button class="btn small" data-action="copyPrompt">${ic('clipboard')} Copy prompt</button></li>
+        <li>In ChatGPT, attach a photo of the receipt, paste the prompt and send. <a class="link" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></li>
         <li>Tap <b>Copy</b> on ChatGPT's reply, come back here and tap:</li>
       </ol>
-      <button class="btn primary full big" data-action="pasteReceipt" style="margin-top:12px">📥 Paste ChatGPT reply</button>
+      <button class="btn primary full big" data-action="pasteReceipt" style="margin-top:12px">Paste ChatGPT reply</button>
       <button class="btn ghost full small" data-action="showManual">${ui.manualPaste ? 'Hide paste box' : 'Or paste it yourself'}</button>
       ${ui.manualPaste ? `
         <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
@@ -737,7 +916,7 @@ function hostItems(c) {
   </section>
 
   <section class="card">
-    <h2>🍽️ Items <span class="muted">${S.items.length || ''}</span></h2>
+    <h2>Items${S.items.length ? ` · ${S.items.length}` : ''}</h2>
     <div class="list">${gs.map(itemRow).join('') || '<p class="empty">No items yet. Scan the receipt or add them below.</p>'}</div>
     <div class="add-row">
       <input id="draftName" class="inp" data-model="draftName" data-enter="addItem" placeholder="Item" value="${esc(ui.draftName)}" maxlength="80">
@@ -745,109 +924,131 @@ function hostItems(c) {
       <button class="btn primary" data-action="addItem" aria-label="Add item">Add</button>
     </div>
     <p class="hint">Tap an item to edit it or change the quantity.</p>
-    ${S.items.length ? `<button class="btn ghost full small danger-text" data-action="clearItems">🧹 Clear all items</button>` : ''}
+    ${S.items.length ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}
   </section>
 
   <section class="card">
-    <h2>🧮 Tax & tip</h2>
-    <div class="field">
-      <label class="lbl" for="tax_value">🏛️ Tax</label>
-      <div class="inline">
-        <div class="toggle">${opt('tax_type', 'dollar', '$')}${opt('tax_type', 'percent', '%')}</div>
-        <input id="tax_value" class="inp" data-setting="tax_value" data-enter="blur" type="number" step="0.01" inputmode="decimal" placeholder="0" value="${num(b.tax_value) || ''}">
-        <span class="muted calc">${money(c.tax)}</span>
-      </div>
-    </div>
-    <div class="field">
-      <label class="lbl" for="tip_value">💁 Tip</label>
-      <div class="inline">
-        <div class="toggle">${opt('tip_type', 'percent', '%')}${opt('tip_type', 'dollar', '$')}</div>
-        <input id="tip_value" class="inp" data-setting="tip_value" data-enter="blur" type="number" step="0.01" inputmode="decimal" placeholder="0" value="${num(b.tip_value) || ''}">
-        <span class="muted calc">${money(c.tip)}</span>
-      </div>
-      <div class="chips">${[15, 18, 20, 22].map((p) => `<button class="chip ${b.tip_type === 'percent' && num(b.tip_value) === p ? 'on' : ''}" data-action="setTip" data-pct="${p}">${p}%</button>`).join('')}</div>
-    </div>
+    <h2>Tax, tip & fees</h2>
+    ${moneyField('tax_value', 'Tax', 'tax_type', 'tax_value', c.tax)}
+    ${moneyField('tip_value', 'Tip', 'tip_type', 'tip_value', c.tip, '', `<div class="chips">${[15, 18, 20, 22].map((p) => `<button class="chip ${b.tip_type === 'percent' && num(b.tip_value) === p ? 'on' : ''}" data-action="setTip" data-pct="${p}">${p}%</button>`).join('')}</div>`)}
+    ${moneyField('fee_value', 'Fees', 'fee_type', 'fee_value', c.fee, 'Service charge, delivery or other fees')}
+    ${moneyField('disc_value', 'Discount', 'disc_type', 'disc_value', -c.disc, 'Coupons or promos — taken off everyone proportionally')}
     <label class="switch-row">
-      <span>🎯 Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
+      <span>Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
       <input type="checkbox" data-action="toggleRounding" ${b.rounding === 'person' ? 'checked' : ''}>
     </label>
   </section>`;
 }
 
-function claimRow(g, pid) {
+function claimRow(g, pid, { host = false } = {}) {
   const q = g.units.length;
   const { shares, open } = groupShares(g);
-  const mineUnits = pid ? g.units.filter((u) => claimersOf(u.id).includes(pid)).length : 0;
-  const who = [...shares.entries()].map(([id, n]) => esc(nameOf(id)) + shareLabel(n));
-  if (open) who.push(`<span class="left">${q > 1 ? `${open} left` : 'Nobody yet'}</span>`);
-  const hint = q > 1 && pid && !mineUnits && S.bill.status === 'open' ? ' · tap to take 1' : '';
-  return `<div class="claim ${mineUnits ? 'on' : ''}">
-    <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}">
-      <span class="check">${mineUnits ? (q > 1 ? mineUnits : '✓') : ''}</span>
-      <span class="claim-main">
-        <span class="claim-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
-        <span class="claim-who">${who.join(', ')}${hint}</span>
-      </span>
-      ${priceCol(g)}
-    </button>
-    ${q > 1 && mineUnits ? `<div class="stepper">
-      <span class="stepper-label">${pid === S.meId && !isHost() ? 'You' : esc(nameOf(pid))}: <b>${mineUnits}</b> of ${q}</span>
-      <button data-action="minus" data-key="${esc(g.key)}" aria-label="One less">−</button>
-      <button data-action="plus" data-key="${esc(g.key)}" aria-label="One more">+</button>
+  const mineUnits = pid && !g.splitAll ? g.units.filter((u) => claimersOf(u.id).includes(pid)).length : 0;
+  let who;
+  if (g.splitAll) who = 'Everyone';
+  else {
+    const names = [...shares.entries()].map(([id, n]) => esc(nameOf(id)) + shareLabel(n));
+    if (open) names.push(`<span class="left">${q > 1 ? `${open} left` : 'Nobody yet'}</span>`);
+    who = names.join(', ');
+  }
+  const sharedTag = g.shared && !g.splitAll ? '<span class="tag">Shared · tap to join</span> ' : '';
+  const hint = q > 1 && pid && !mineUnits && !g.splitAll && isOpen() ? ' · tap to take 1' : '';
+  const showFooter = mineUnits && isOpen();
+  const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
+  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''}">
+    <div class="claim-top">
+      <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}">
+        <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : ''}</span>
+        <span class="claim-main">
+          <span class="claim-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
+          <span class="claim-who">${sharedTag}${who}${hint}</span>
+        </span>
+        ${priceCol(g)}
+      </button>
+      ${host ? `<button class="everyone ${g.splitAll ? 'on' : ''}" data-action="everyone" data-key="${esc(g.key)}" aria-label="Split ${esc(g.name)} with everyone" title="Split with everyone">${ic('users')}</button>` : ''}
+    </div>
+    ${showFooter ? `<div class="stepper">
+      <span class="stepper-label">${q > 1 ? `${pid === S.meId ? '' : meLabel + ': '}<b>${mineUnits}</b> of ${q}` : ''}</span>
+      <button class="link-btn" data-action="toggleShared" data-key="${esc(g.key)}">${g.shared ? 'Not shared' : 'Sharing this?'}</button>
+      ${q > 1 ? `<button data-action="minus" data-key="${esc(g.key)}" aria-label="One less">${ic('minus')}</button>
+      <button data-action="plus" data-key="${esc(g.key)}" aria-label="One more">${ic('plus')}</button>` : ''}
     </div>` : ''}
   </div>`;
 }
 
 function hostSplit(c) {
   const active = ui.activePerson;
+  let gs = groups();
+  const total = gs.length;
+  if (ui.openOnly) gs = gs.filter((g) => !g.splitAll && (groupShares(g).open > 0 || g.shared));
+  const doneCount = S.people.filter((p) => p.done && !p.is_host).length;
+  const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
   <section class="card">
-    <h2>👯 People</h2>
+    <h2>People${guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>
     <div class="chips wrap">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}">
-        <button data-action="pickPerson" data-id="${p.id}"><span class="avatar">${initials(p.name)}</span>${esc(p.name)} <span class="muted">${money(c.persons[p.id].total)}</span></button>
-        ${active === p.id ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">✕</button>` : ''}
-      </span>`).join('') || '<p class="empty">No one yet — tap 📲 Invite to show the QR code.</p>'}</div>
+        <button data-action="pickPerson" data-id="${p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
+        ${active === p.id && !p.is_host ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
+      </span>`).join('') || '<p class="empty">No one yet — tap Invite to show the QR code.</p>'}</div>
     <div class="add-row">
       <input id="newPerson" class="inp" data-model="newPerson" data-enter="addPersonHost" placeholder="Add someone without a phone" value="${esc(ui.newPerson)}" maxlength="40">
       <button class="btn" data-action="addPersonHost">Add</button>
     </div>
-    <p class="hint">${active ? `👆 Tap everything <b>${esc(nameOf(active))}</b> had.` : 'Tap a person, then tap their items. Friends who join with the QR code pick their own.'}</p>
-    ${active && S.claims.some((x) => x.person_id === active) ? `<button class="btn ghost full small" data-action="resetPerson">↺ Clear ${esc(nameOf(active))}'s picks</button>` : ''}
+    <p class="hint">${active ? `Tap everything <b>${esc(nameOf(active))}</b> had.` : 'Tap a person, then tap their items. A check means they’re done picking.'}</p>
+    ${active && S.claims.some((x) => x.person_id === active) ? `<button class="btn ghost full small" data-action="resetPerson">${ic('undo')} Clear ${esc(nameOf(active))}'s picks</button>` : ''}
   </section>
   <section class="card">
-    <h2>🍽️ Items</h2>
-    <div class="list">${groups().map((g) => claimRow(g, active)).join('') || '<p class="empty">Add items first.</p>'}</div>
+    <div class="card-title-row">
+      <h2>Items</h2>
+      <label class="mini-switch"><span>Still open only</span><input type="checkbox" data-action="toggleOpenOnly" ${ui.openOnly ? 'checked' : ''}></label>
+    </div>
+    <p class="muted small legend">${ic('users')} on the right splits an item with everyone.</p>
+    <div class="list">${gs.map((g) => claimRow(g, active, { host: true })).join('') || `<p class="empty">${total ? 'Everything is picked.' : 'Add items first.'}</p>`}</div>
   </section>`;
 }
 
 function breakdown(r) {
   return `<div class="bd">
     ${personLines(r).map((a) => `<div class="sum"><span>${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`).join('') || '<div class="muted small">Nothing picked yet</div>'}
-    <div class="sum muted"><span>Tax</span><span>${money(r.tax)}</span></div>
-    <div class="sum muted"><span>Tip</span><span>${money(r.tip)}</span></div>
+    ${sumLine('Tax', r.tax, 'muted')}${sumLine('Tip', r.tip, 'muted')}
+    ${r.fee ? sumLine('Fees', r.fee, 'muted') : ''}${r.disc ? sumLine('Discount', -r.disc, 'muted') : ''}
   </div>`;
 }
 
 function hostTotals(c) {
-  const final = S.bill.status === 'final';
+  const final = !isOpen();
   const rows = S.people.map((p) => {
     const r = c.persons[p.id];
     const open = ui.openPerson === p.id;
+    const status = p.is_host ? '<span class="pill">You</span>'
+      : final ? (r.total > 0 ? `<button class="pill ${p.paid ? 'paid' : 'unpaid'}" data-action="togglePaid" data-id="${p.id}">${p.paid ? `${ic('check')} Paid` : 'Unpaid'}</button>` : '')
+        : p.done ? `<span class="pill paid">${ic('check')} Done</span>` : '<span class="pill">Picking</span>';
     return `<div class="person-card">
-      <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}</span><span class="amt big">${money(r.total)}</span></button>
-      ${open ? `${breakdown(r)}<div class="btn-row"><button class="btn" data-action="sharePerson" data-id="${p.id}">💬 Text ${esc(p.name)} their total</button></div>` : ''}
+      <div class="pc-row">
+        <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}</span><span class="amt big">${money(r.total)}</span></button>
+        ${status}
+      </div>
+      ${open ? `${breakdown(r)}${!p.is_host ? `<div class="btn-row"><button class="btn" data-action="sharePerson" data-id="${p.id}">${ic('message')} Text ${esc(p.name)} their total</button></div>` : ''}` : ''}
     </div>`;
   }).join('');
   const gap = round2(c.total - c.collected);
+  const doneCount = S.people.filter((p) => p.done && !p.is_host).length;
+  const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
+  ${final && c.owing.length ? `<section class="card owed">
+      <div class="owed-row"><div><div class="bar-label">Still owed</div><div class="owed-value">${money(c.stillOwed)}</div></div>
+      <div class="muted small right">${c.owing.length - c.unpaid.length} of ${c.owing.length} paid</div></div>
+      ${c.unpaid.length ? `<button class="btn full" data-action="nudge">${ic('bell')} Text everyone who hasn't paid</button>` : '<p class="muted small">Everyone has paid. Nice.</p>'}
+    </section>` : ''}
   <section class="card">
     ${sumLine('Subtotal', c.subtotal)}${sumLine('Tax', c.tax)}${sumLine('Tip', c.tip)}
+    ${c.fee ? sumLine('Fees', c.fee) : ''}${c.disc ? sumLine('Discount', -c.disc) : ''}
     <div class="sum total"><span>Total</span><span>${money(c.total)}</span></div>
     ${S.people.length ? `<div class="sum muted"><span>Covered by everyone</span><span>${money(c.collected)}</span></div>` : ''}
-    ${c.unassigned.length ? `<div class="alert">⚠️ Nobody picked: ${groups().map((g) => [g, groupShares(g).open]).filter(([, o]) => o).map(([g, o]) => `${o > 1 ? o + '× ' : ''}${esc(g.name)}`).join(', ')}${gap > 0 ? ` (${money(gap)} with tax & tip)` : ''}</div>` : ''}
+    ${c.unassigned.length ? `<div class="alert">Nobody picked: ${groups().map((g) => [g, groupShares(g).open]).filter(([, o]) => o).map(([g, o]) => `${o > 1 ? o + '× ' : ''}${esc(g.name)}`).join(', ')}${gap > 0 ? ` (${money(gap)} with tax & tip)` : ''}</div>` : ''}
   </section>
-  <section class="card"><h2>💸 Each person</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
-  ${final ? '' : `<button class="btn primary full big" data-action="finalize" ${S.people.length ? '' : 'disabled'}>🚀 Finalize & send totals</button>
+  <section class="card"><h2>Each person${!final && guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
+  ${final ? '' : `<button class="btn primary full big" data-action="finalize" ${S.people.length ? '' : 'disabled'}>Finalize & send totals</button>
   <p class="hint center">Everyone's screen switches to their final total with Venmo and Zelle buttons.</p>`}`;
 }
 
@@ -860,82 +1061,94 @@ function viewQr() {
     svg = q.createSvgTag({ cellSize: 8, margin: 2, scalable: true });
   } catch (e) { console.error(e); }
   return `<div class="sheet-bg" data-action="closeQr"><div class="sheet" data-stop>
-    <h2>📲 Scan to join</h2>
+    <h2>Scan to join</h2>
     <div class="qr">${svg}</div>
     <p class="muted small center break">${esc(guestLink())}</p>
-    <div class="btn-row"><button class="btn" data-action="copyLink">🔗 Copy link</button><button class="btn primary" data-action="shareLink">Share</button></div>
+    <div class="btn-row"><button class="btn" data-action="copyLink">${ic('link')} Copy link</button><button class="btn primary" data-action="shareLink">${ic('share')} Share</button></div>
     <button class="btn ghost full" data-action="closeQr">Done</button>
   </div></div>`;
 }
 
 function viewHost() {
   const c = calc();
-  const tabs = { items: '🧾 Items', split: '🙋 Split', totals: '💸 Totals' };
+  const tabs = { items: 'Items', split: 'Split', totals: 'Totals' };
   const body = ui.tab === 'split' ? hostSplit(c) : ui.tab === 'totals' ? hostTotals(c) : hostItems(c);
   const openUnits = groups().reduce((s, g) => s + groupShares(g).open, 0);
+  const guests = S.people.filter((p) => !p.is_host);
+  const meta = !isOpen()
+    ? (c.owing.length ? `${c.owing.length - c.unpaid.length} of ${c.owing.length} paid` : 'Finalized')
+    : `${guests.filter((p) => p.done).length} of ${guests.length} done${openUnits ? `<br><span class="warn">${openUnits} not picked</span>` : ''}`;
   return `<header class="top">
       <div class="top-row">
-        <button class="icon-btn back" data-action="home" aria-label="Home">‹</button>
+        <button class="icon-btn back" data-action="home" aria-label="Home">${ic('back')}</button>
         <div class="title">${esc(S.bill.title)}</div>
-        <button class="btn primary small" data-action="qr">📲 Invite</button>
+        <button class="btn primary small" data-action="qr">${ic('qr')} Invite</button>
       </div>
       <nav class="seg">${Object.entries(tabs).map(([k, v]) => `<button class="${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}">${v}</button>`).join('')}</nav>
     </header>
     <main>${body}</main>
     <footer class="bar">
-      <div><div class="bar-label">Bill total</div><div class="bar-value">${money(c.total)}</div></div>
-      <div class="bar-meta">👥 ${S.people.length} ${S.people.length === 1 ? 'person' : 'people'}${openUnits ? `<br><span class="warn">${openUnits} not picked</span>` : ''}</div>
+      <div><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div><div class="bar-value">${money(!isOpen() && c.owing.length ? c.stillOwed : c.total)}</div></div>
+      <div class="bar-meta">${meta}</div>
     </footer>
     ${ui.qrOpen ? viewQr() : ''}`;
 }
 
 function viewJoin() {
-  const open = S.bill.status === 'open';
+  const open = isOpen();
+  const others = S.people;
   return `<main class="center-screen"><div class="card hero">
-    <div class="emoji-stack">🧾👋</div>
+    ${ic('receipt', 'hero-ic')}
     <h1>${esc(S.bill.title)}</h1>
     ${open ? `<p class="muted">Pop in your name, then tap what you had.</p>
       <input id="joinName" class="inp big" data-model="joinName" data-enter="join" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.joinName)}">
-      <button class="btn primary full big" data-action="join">Let's go →</button>` : '<p class="muted">🔒 This bill is finalized.</p>'}
-    ${S.people.length ? `<p class="muted small">${open ? 'Already added? Tap your name:' : 'Tap your name to see your total:'}</p>
-      <div class="chips wrap center">${S.people.map((p) => `<button class="chip" data-action="pickMe" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+      <button class="btn primary full big" data-action="join">Continue</button>` : '<p class="muted">This bill is finalized.</p>'}
+    ${others.length ? `<p class="muted small">${open ? 'Already added? Tap your name:' : 'Tap your name to see your total:'}</p>
+      <div class="chips wrap center">${others.map((p) => `<button class="chip" data-action="pickMe" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
   </div></main>`;
 }
 
 function viewCheck(me, r) {
   const amt = r.total;
+  const paid = !!me.paid;
   return `<main class="center-screen"><div class="card check-card">
-    <div class="emoji">${amt > 0 ? '🧾' : '🎉'}</div>
     <p class="muted">${esc(S.bill.title)} · ${esc(me.name)}</p>
     <div class="huge">${money(amt)}</div>
+    ${paid ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
     ${breakdown(r)}
-    ${amt > 0 ? `
-      <a class="btn venmo full big" href="${esc(venmoLink(amt, payNote()))}">💸 Pay ${money(amt)} with Venmo</a>
+    ${amt > 0 && !me.is_host ? (paid ? `
+      <button class="btn ghost full small" data-action="iPaid">Mark as unpaid</button>` : `
+      <a class="btn venmo full big" href="${esc(venmoLink(amt, payNote()))}">Pay ${money(amt)} with Venmo</a>
       <div class="zelle">
-        <div class="zelle-head">🏦 Or Zelle <b>${esc(CONFIG.ZELLE_NAME)}</b></div>
-        <button class="copy-row" data-action="copyText" data-text="${phoneDigits()}" data-msg="📋 Phone number copied"><span>${esc(CONFIG.ZELLE_PHONE)}</span><span class="copy">Copy</span></button>
-        <button class="copy-row" data-action="copyText" data-text="${amt.toFixed(2)}" data-msg="📋 Amount copied"><span>${money(amt)}</span><span class="copy">Copy</span></button>
+        <div class="zelle-head">Or Zelle <b>${esc(CONFIG.ZELLE_NAME)}</b></div>
+        <button class="copy-row" data-action="copyText" data-text="${phoneDigits()}" data-msg="Phone number copied"><span>${esc(CONFIG.ZELLE_PHONE)}</span><span class="copy">Copy</span></button>
+        <button class="copy-row" data-action="copyText" data-text="${amt.toFixed(2)}" data-msg="Amount copied"><span>${money(amt)}</span><span class="copy">Copy</span></button>
         <p class="muted small">Open your bank app → Zelle → paste.</p>
-      </div>` : '<p class="muted">Nothing to pay 🎉</p>'}
+      </div>
+      <button class="btn full big" data-action="iPaid">${ic('check')} I've paid</button>`) : amt > 0 ? '' : '<p class="muted">Nothing to pay.</p>'}
     <button class="btn ghost full" data-action="notMe">Not ${esc(me.name)}?</button>
   </div></main>`;
 }
 
 function viewGuest() {
-  const me = S.people.find((p) => p.id === S.meId);
+  const me = personOf(S.meId);
   if (!me) return viewJoin();
   const c = calc();
   const r = c.persons[me.id];
-  if (S.bill.status === 'final') return viewCheck(me, r);
+  if (!isOpen()) return viewCheck(me, r);
+  const hasPicks = r.lines.length > 0;
   return `<header class="top"><div class="top-row">
       <div class="title">${esc(S.bill.title)}</div>
       <button class="btn small ghost" data-action="notMe">Not ${esc(me.name)}?</button>
     </div></header>
     <main>
-      <p class="lead">Hey ${esc(me.name)} 👋 Tap everything you had. Shared something? Tap it too and it splits automatically.</p>
-      <section class="card"><div class="list">${groups().map((g) => claimRow(g, me.id)).join('') || '<p class="empty">⏳ Waiting for the host to add items…</p>'}</div></section>
-      ${S.claims.some((x) => x.person_id === me.id) ? `<button class="btn full" data-action="resetMine">↺ Start over</button>` : ''}
-      <p class="hint center">All done? You can close this page 📴 When the host finalizes, reopen this link to see your total and pay.</p>
+      <p class="lead">Hi ${esc(me.name)}. Tap everything you had — shared something? Tap it too and it splits automatically.</p>
+      <section class="card"><div class="list">${groups().map((g) => claimRow(g, me.id)).join('') || '<p class="empty">Waiting for the host to add items…</p>'}</div></section>
+      ${hasPicks ? `<div class="btn-row guest-actions">
+        <button class="btn" data-action="resetMine">${ic('undo')} Start over</button>
+        <button class="btn ${me.done ? '' : 'primary'}" data-action="toggleDone">${me.done ? `${ic('check')} Done — edit` : "I'm done"}</button>
+      </div>` : ''}
+      <p class="hint center">${me.done ? 'All set. You can close this page — reopen the link once the host finalizes to see your total and pay.' : 'When you’ve picked everything, tap I’m done so the host knows.'}</p>
     </main>
     <footer class="bar">
       <div><div class="bar-label">Your total so far</div><div class="bar-value">${money(r.total)}</div></div>
@@ -943,6 +1156,7 @@ function viewGuest() {
     </footer>`;
 }
 
+/* ---------- rendering ---------- */
 function render() {
   // Keep the cursor where it was if the screen refreshes while typing
   const a = document.activeElement;
@@ -955,7 +1169,7 @@ function render() {
   let html;
   if (!configured) html = viewSetup();
   else if (!S.billId) html = viewHome();
-  else if (S.error === 'notfound') html = viewMessage('Bill not found', 'This link may be old — bills delete themselves after 30 days.');
+  else if (S.error === 'notfound') html = viewMessage('Bill not found', 'This bill was deleted, or the link is old — bills delete themselves after 30 days.');
   else if (S.error) html = viewMessage("Couldn't load", 'Check your connection and try again.');
   else if (!S.bill) html = viewLoading();
   else html = isHost() ? viewHost() : viewGuest();
@@ -970,6 +1184,25 @@ function render() {
     }
   }
 }
+
+// Updates from other people wait until your finger is off the screen, so nothing moves mid-tap
+let touching = false;
+let pendingRender = false;
+let touchTimer;
+function renderRemote() {
+  if (touching) { pendingRender = true; return; }
+  render();
+}
+document.addEventListener('touchstart', () => { touching = true; clearTimeout(touchTimer); }, { passive: true });
+const endTouch = () => {
+  clearTimeout(touchTimer);
+  touchTimer = setTimeout(() => {
+    touching = false;
+    if (pendingRender) { pendingRender = false; render(); }
+  }, 450);
+};
+document.addEventListener('touchend', endTouch, { passive: true });
+document.addEventListener('touchcancel', endTouch, { passive: true });
 
 /* ---------- events ---------- */
 document.addEventListener('click', (e) => {
@@ -990,7 +1223,7 @@ document.addEventListener('change', (e) => {
     renameRecent(S.billId, t);
     updateBill({ title: t });
   } else {
-    updateBill({ [k]: round2(num(e.target.value)) });
+    updateBill({ [k]: round2(Math.abs(num(e.target.value))) });
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -1005,22 +1238,23 @@ document.addEventListener('keydown', (e) => {
 });
 
 function start() {
+  if (pendingUndo) finishUndo('commit');
   const id = new URLSearchParams(location.search).get('b');
   S.billId = id && /^[A-Za-z0-9]{16,40}$/.test(id) ? id : null;
   S.bill = null; S.items = []; S.people = []; S.claims = []; S.error = null;
   S.hostKey = S.billId ? store.get('bs_host_' + S.billId) : null;
   S.meId = S.billId ? store.get('bs_me_' + S.billId) : null;
-  ui.activePerson = null; ui.openPerson = null; ui.editing = null; ui.qrOpen = false;
+  ui.activePerson = S.hostKey ? S.meId : null; ui.openPerson = null; ui.editing = null; ui.qrOpen = false; ui.openOnly = false;
   render();
   subscribe();
   if (S.billId && sb) {
     load().catch((e) => { console.error(e); S.error = 'load'; render(); });
   }
   if (sb && store.get('bs_pin') && (!S.billId || !S.hostKey)) {
-    const id = S.billId;
+    const billId = S.billId;
     loadHostBills().then((ok) => {
-      if (!ok || id !== S.billId) return;
-      if (id && !S.hostKey) S.hostKey = store.get('bs_host_' + id);
+      if (!ok || billId !== S.billId) return;
+      if (billId && !S.hostKey) S.hostKey = store.get('bs_host_' + billId);
       render();
     });
   }

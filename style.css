@@ -258,3 +258,68 @@ textarea.inp { resize: vertical; font-family: ui-monospace, Menlo, monospace; fo
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 
 .btn.danger-text { color: var(--danger); margin-top: 6px; }
+
+/* ---------- v2 ---------- */
+.ic { width: 18px; height: 18px; flex-shrink: 0; vertical-align: -3px; }
+.btn .ic, .card-head .ic, .banner .ic, .pill .ic, .paid-note .ic { width: 16px; height: 16px; }
+.hero-ic { width: 40px; height: 40px; margin: 0 auto; color: var(--muted); }
+.card-head > span { display: inline-flex; align-items: center; gap: 10px; }
+.chev { color: var(--muted); }
+.back .ic { width: 24px; height: 24px; }
+.banner > span { display: inline-flex; align-items: center; gap: 8px; }
+
+/* Rows never change height when others pick things */
+.claim-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.claim-name { display: block; }
+.claim-top { display: flex; align-items: stretch; }
+.claim-top .claim-tap { flex: 1; min-width: 0; }
+.everyone { border: 0; border-left: 1px solid var(--line); background: none; width: 48px; color: var(--muted); display: grid; place-items: center; flex-shrink: 0; }
+.everyone.on { color: var(--on-primary); background: var(--primary); border-left-color: var(--primary); }
+.check .ic { width: 15px; height: 15px; }
+.stepper { gap: 6px; }
+.stepper button .ic { width: 16px; height: 16px; vertical-align: middle; }
+.link-btn { width: auto !important; border: 0 !important; background: none !important; color: var(--muted) !important; font-size: 13px !important; text-decoration: underline; text-underline-offset: 3px; padding: 0 6px; }
+.tag { display: inline-block; font-size: 11px; font-weight: 500; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 7px; vertical-align: 1px; }
+.card-title-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.card-title-row h2 { margin-bottom: 0; }
+.legend { margin-bottom: 12px; display: flex; align-items: center; gap: 6px; }
+.legend .ic { width: 14px; height: 14px; }
+.mini-switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.mini-switch input { appearance: none; -webkit-appearance: none; width: 38px; height: 22px; border-radius: 999px; background: var(--line); position: relative; transition: background .2s; }
+.mini-switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .2); transition: transform .2s; }
+.mini-switch input:checked { background: var(--primary); }
+.mini-switch input:checked::after { transform: translateX(16px); }
+.field-hint { margin-top: 6px; }
+.right { text-align: right; }
+
+/* People status */
+.avatar .ic { width: 14px; height: 14px; }
+.pc-row { display: flex; align-items: center; gap: 10px; }
+.pc-row .pc-head { flex: 1; min-width: 0; }
+.pill { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500; border-radius: 999px; padding: 5px 10px; border: 1px solid var(--line); color: var(--muted); background: var(--card); white-space: nowrap; }
+button.pill { cursor: pointer; }
+.pill.paid { color: var(--good); border-color: color-mix(in srgb, var(--good) 35%, transparent); background: var(--good-bg); }
+.pill.unpaid { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); background: var(--warn-bg); }
+.owed-row { display: flex; justify-content: space-between; align-items: flex-end; margin-bottom: 12px; }
+.owed-value { font-family: var(--serif); font-size: 40px; line-height: 1.05; }
+.paid-note { color: var(--good); display: inline-flex; align-items: center; justify-content: center; gap: 6px; font-weight: 500; }
+.guest-actions { margin-top: 0; }
+
+/* Loading */
+.spinner { width: 28px; height: 28px; margin: 0 auto; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--text); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* Undo bar — floats, never pushes the page */
+#undo {
+  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 92px); transform: translate(-50%, 20px);
+  display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px);
+  background: var(--text); color: var(--bg); padding: 8px 8px 8px 18px; border-radius: 999px;
+  font-size: 14px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .25s; z-index: 51;
+  box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .35);
+}
+#undo.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+#undo span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#undo button { display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 999px; padding: 8px 14px; background: color-mix(in srgb, var(--bg) 14%, transparent); color: var(--bg); font-weight: 600; font-size: 14px; white-space: nowrap; }
+#undo button .ic { width: 15px; height: 15px; }
+.stepper-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.link-btn { white-space: nowrap; }
