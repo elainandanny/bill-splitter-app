@@ -51,7 +51,7 @@ const ui = {
   draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
   newPerson: '', joinName: '', pin: '', hostName: '', showPin: false,
   editing: null, editName: '', editPrice: '', editQty: '1',
-  qrOpen: false, busy: false, previewAccent: null, accentHex: '',
+  qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
 };
 const pendingBillDeletes = new Set();
 
@@ -65,6 +65,24 @@ const luminance = ([r, g, b]) => {
   return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
 };
 const mixWhite = (h, t) => '#' + hexToRgb(h).map((v) => Math.round(v + (255 - v) * t).toString(16).padStart(2, '0')).join('');
+const mixBlack = (h, t) => '#' + hexToRgb(h).map((v) => Math.round(v * (1 - t)).toString(16).padStart(2, '0')).join('');
+
+// Light / dark: each phone remembers its own choice; otherwise follows the phone's setting
+function isDark() {
+  const t = store.get('bs_theme');
+  if (t === 'dark') return true;
+  if (t === 'light') return false;
+  return !!window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+}
+function applyTheme() {
+  const t = store.get('bs_theme');
+  if (t) document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  for (const m of document.querySelectorAll('meta[name="theme-color"]')) {
+    m.removeAttribute('media');
+    m.setAttribute('content', isDark() ? '#121211' : '#f7f5f2');
+  }
+}
 function normalizeHex(v) {
   let h = String(v || '').trim();
   if (!h.startsWith('#')) h = '#' + h;
@@ -79,16 +97,25 @@ function currentAccent() {
 }
 // Accent = "you can tap this". Text on it flips between white and dark for contrast.
 function applyAccent() {
-  let h = currentAccent();
-  const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  const base = currentAccent();
+  let h = base;
+  const dark = isDark();
   if (dark && luminance(hexToRgb(h)) < 0.2) h = mixWhite(h, 0.45);
   const L = luminance(hexToRgb(h));
   const on = (L + 0.05) / 0.06 > 1.05 / (L + 0.05) ? '#1a1a18' : '#ffffff'; // whichever reads better
   const root = document.documentElement.style;
   root.setProperty('--primary', h);
   root.setProperty('--on-primary', on);
+  // Accent used as text/lines must stand out from the background (4.5:1)
+  let ink = base;
+  for (let t = 0.1; t <= 0.9; t += 0.1) {
+    const Li = luminance(hexToRgb(ink));
+    if (dark ? Li >= 0.22 : Li <= 0.16) break;
+    ink = dark ? mixWhite(base, t) : mixBlack(base, t);
+  }
+  root.setProperty('--ink', ink);
 }
-window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyAccent);
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => { applyTheme(); applyAccent(); if (typeof render === 'function') render(); });
 
 /* ---------- icons (thin line) ---------- */
 const ICON = {
@@ -109,6 +136,8 @@ const ICON = {
   share: '<path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><path d="m16 6-4-4-4 4M12 2v13"/>',
   bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>',
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
@@ -454,6 +483,7 @@ async function setPersonFlags(pid, patch) {
   if (error) { showErr(error); refreshSoon(); }
 }
 async function addClaim(itemId, pid) {
+  store.set(isHost() ? 'bs_hint_host' : 'bs_hint_claim', '1');
   const g = groups().find((x) => x.units.some((u) => u.id === itemId));
   if (g) ui.flash = { attr: 'row', key: g.key };
   S.claims.push({ bill_id: S.billId, item_id: itemId, person_id: pid });
@@ -668,6 +698,12 @@ const A = {
     if (!h) { toast('Use a hex code like #2f5d50'); return; }
     saveAccent(h);
   },
+  toggleTheme() {
+    store.set('bs_theme', isDark() ? 'light' : 'dark');
+    applyTheme(); applyAccent(); render();
+  },
+  toggleMore() { ui.moreOpen = !ui.moreOpen; render(); },
+  goItems() { ui.tab = 'items'; ui.importOpen = true; render(); },
   toggleOpenOnly() { ui.openOnly = !ui.openOnly; render(); },
   toggleImport() { ui.importOpen = !ui.importOpen; render(); },
   copyPrompt() { copy(RECEIPT_PROMPT, 'Prompt copied — now open ChatGPT'); },
@@ -709,7 +745,7 @@ const A = {
   toggleRounding() { updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
 
   // People and claims
-  pickPerson(d) { ui.activePerson = ui.activePerson === d.id ? null : d.id; ui.flash = { attr: 'person', key: d.id }; render(); },
+  pickPerson(d) { store.set('bs_hint_host', '1'); ui.activePerson = ui.activePerson === d.id ? null : d.id; ui.flash = { attr: 'person', key: d.id }; render(); },
   async addPersonHost() {
     const name = ui.newPerson.trim();
     if (!name) return;
@@ -856,6 +892,8 @@ const A = {
 /* ---------- views ---------- */
 const numEl = (key, value, cls, fromZero = false) =>
   `<div class="${cls}" data-num="${key}" data-val="${round2(value)}"${fromZero ? ' data-fromzero="1"' : ''}>${money(value)}</div>`;
+const themeBtn = (cls = '') => `<button class="icon-btn theme-btn ${cls}" data-action="toggleTheme" aria-label="Switch to ${isDark() ? 'light' : 'dark'} mode">${ic(isDark() ? 'sun' : 'moon')}</button>`;
+const ctaBtn = (label, action, cls = 'primary') => `<button class="btn ${cls} cta" data-action="${action}">${label}</button>`;
 const sumLine = (label, n, cls = '') => `<div class="sum ${cls}"><span>${label}</span><span>${money(n)}</span></div>`;
 
 function viewSetup() {
@@ -884,6 +922,8 @@ function homeBills() {
 
 const isStandalone = () => window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
 
+function corner() { return `<div class="corner">${themeBtn()}</div>`; }
+
 function viewHome() {
   const hasPin = !!store.get('bs_pin');
   const bills = homeBills();
@@ -893,7 +933,7 @@ function viewHome() {
   const pinBox = `
     <input id="pin" class="inp big" data-model="pin" data-enter="unlock" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
     <button class="btn primary full big" data-action="unlock" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Unlock'}</button>`;
-  return `<main class="center-screen">
+  return `${corner()}<main class="center-screen">
     <div class="card hero home-hero">
       ${ic('receipt', 'hero-ic')}
       <h1>Split it.</h1>
@@ -1002,15 +1042,18 @@ function hostItems(c) {
   </section>
 
   <section class="card">
-    <h2>Tax, tip & fees</h2>
+    <h2>Tax & tip</h2>
     ${moneyField('tax_value', 'Tax', 'tax_type', 'tax_value', c.tax)}
     ${moneyField('tip_value', 'Tip', 'tip_type', 'tip_value', c.tip, '', `<div class="chips">${[15, 18, 20, 22].map((p) => `<button class="chip ${b.tip_type === 'percent' && num(b.tip_value) === p ? 'on' : ''}" data-action="setTip" data-pct="${p}">${p}%</button>`).join('')}</div>`)}
+    ${ui.moreOpen || c.fee || c.disc || b.rounding === 'person' ? `
     ${moneyField('fee_value', 'Fees', 'fee_type', 'fee_value', c.fee, 'Service charge, delivery or other fees')}
     ${moneyField('disc_value', 'Discount', 'disc_type', 'disc_value', -c.disc, 'Coupons or promos — taken off everyone proportionally')}
     <label class="switch-row">
       <span>Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
       <input type="checkbox" data-action="toggleRounding" ${b.rounding === 'person' ? 'checked' : ''}>
     </label>
+    ${!c.fee && !c.disc && b.rounding !== 'person' ? '<button class="btn ghost full small" data-action="toggleMore">Fewer options</button>' : ''}` : `
+    <button class="btn ghost full small more-btn" data-action="toggleMore">${ic('plus')} Fees, discount & rounding</button>`}
   </section>
 
   ${accentCard()}`;
@@ -1035,7 +1078,7 @@ function accentCard() {
   </section>`;
 }
 
-function claimRow(g, pid, { host = false } = {}) {
+function claimRow(g, pid, { host = false, coach = false } = {}) {
   const q = g.units.length;
   const { shares, open } = groupShares(g);
   const mineUnits = pid && !g.splitAll ? g.units.filter((u) => claimersOf(u.id).includes(pid)).length : 0;
@@ -1050,13 +1093,13 @@ function claimRow(g, pid, { host = false } = {}) {
   const hint = q > 1 && pid && !mineUnits && !g.splitAll && isOpen() ? ' · tap to take 1' : '';
   const showFooter = mineUnits && isOpen();
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
-  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''}" data-row="${esc(g.key)}">
+  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
       <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}">
-        <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : ''}</span>
+        <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : pid && isOpen() ? ic('plus', 'faint') : ''}</span>
         <span class="claim-main">
           <span class="claim-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
-          <span class="claim-who">${sharedTag}${who}${hint}</span>
+          <span class="claim-who">${coach ? '<span class="coach-text">Tap if you had this</span>' : `${sharedTag}${who}${hint}`}</span>
         </span>
         ${priceCol(g)}
       </button>
@@ -1081,7 +1124,7 @@ function hostSplit(c) {
   return `${finalBanner()}
   <section class="card">
     <h2>People${guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>
-    <div class="chips wrap">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
+    <div class="chips wrap ${!active && !store.get('bs_hint_host') && S.people.length ? 'coach-chips' : ''}">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
         <button data-action="pickPerson" data-id="${p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
         ${active === p.id && !p.is_host ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
       </span>`).join('') || '<p class="empty">No one yet — tap Invite to show the QR code.</p>'}</div>
@@ -1133,7 +1176,7 @@ function hostTotals(c) {
   ${final && c.owing.length ? `<section class="card owed">
       <div class="owed-row"><div><div class="bar-label">Still owed</div>${numEl('owed', c.stillOwed, 'owed-value')}</div>
       <div class="muted small right">${c.owing.length - c.unpaid.length} of ${c.owing.length} paid</div></div>
-      ${c.unpaid.length ? `<button class="btn full" data-action="nudge">${ic('bell')} Text everyone who hasn't paid</button>` : '<p class="muted small">Everyone has paid. Nice.</p>'}
+      ${c.unpaid.length ? '' : '<p class="muted small">Everyone has paid. Nice.</p>'}
     </section>` : ''}
   <section class="card">
     ${sumLine('Subtotal', c.subtotal)}${sumLine('Tax', c.tax)}${sumLine('Tip', c.tip)}
@@ -1143,8 +1186,7 @@ function hostTotals(c) {
     ${c.unassigned.length ? `<div class="alert">Nobody picked: ${groups().map((g) => [g, groupShares(g).open]).filter(([, o]) => o).map(([g, o]) => `${o > 1 ? o + '× ' : ''}${esc(g.name)}`).join(', ')}${gap > 0 ? ` (${money(gap)} with tax & tip)` : ''}</div>` : ''}
   </section>
   <section class="card"><h2>Each person${!final && guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
-  ${final ? '' : `<button class="btn primary full big" data-action="finalize" ${S.people.length ? '' : 'disabled'}>Finalize & send totals</button>
-  <p class="hint center">Everyone's screen switches to their final total with Venmo and Zelle buttons.</p>`}`;
+  ${final ? '' : '<p class="hint center">When you tap Finalize, everyone’s screen switches to their final total with Venmo and Zelle buttons.</p>'}`;
 }
 
 function viewQr() {
@@ -1166,25 +1208,32 @@ function viewQr() {
 
 function viewHost() {
   const c = calc();
-  const tabs = { items: 'Items', split: 'Split', totals: 'Totals' };
+  const tabs = { items: 'Items', split: 'Split', totals: 'Pay' };
   const body = ui.tab === 'split' ? hostSplit(c) : ui.tab === 'totals' ? hostTotals(c) : hostItems(c);
   const openUnits = groups().reduce((s, g) => s + groupShares(g).open, 0);
   const guests = S.people.filter((p) => !p.is_host);
   const meta = !isOpen()
     ? (c.owing.length ? `${c.owing.length - c.unpaid.length} of ${c.owing.length} paid` : 'Finalized')
-    : `${guests.filter((p) => p.done).length} of ${guests.length} done${openUnits ? `<br><span class="warn">${openUnits} not picked</span>` : ''}`;
+    : `${guests.filter((p) => p.done).length} of ${guests.length} done${openUnits ? ` · <span class="warn">${openUnits} not picked</span>` : ''}`;
+  // Steps get a check when finished
+  const stepDone = { items: S.items.length > 0, split: S.items.length > 0 && openUnits === 0, totals: !isOpen() && c.unpaid.length === 0 };
+  // The one obvious next move
+  const cta = isOpen()
+    ? (!S.items.length ? ctaBtn('Add items', 'goItems') : !guests.length ? ctaBtn(`${ic('qr')} Invite friends`, 'qr') : ctaBtn('Finalize', 'finalize'))
+    : (c.unpaid.length ? ctaBtn(`${ic('bell')} Remind unpaid`, 'nudge') : `<span class="pill paid cta-pill">${ic('check')} All paid</span>`);
   return `<header class="top">
       <div class="top-row">
         <button class="icon-btn back" data-action="home" aria-label="Home">${ic('back')}</button>
         <div class="title">${esc(S.bill.title)}</div>
-        <button class="btn primary small" data-action="qr">${ic('qr')} Invite</button>
+        ${themeBtn()}
+        <button class="btn small" data-action="qr">${ic('qr')} Invite</button>
       </div>
-      <nav class="seg"><span class="seg-pill" style="--i:${Math.max(0, Object.keys(tabs).indexOf(ui.tab))}"></span>${Object.entries(tabs).map(([k, v]) => `<button class="${ui.tab === k ? 'on' : ''}" data-action="tab" data-tab="${k}">${v}</button>`).join('')}</nav>
+      <nav class="seg"><span class="seg-pill" style="--i:${Math.max(0, Object.keys(tabs).indexOf(ui.tab))}"></span>${Object.entries(tabs).map(([k, v], i) => `<button class="${ui.tab === k ? 'on' : ''} ${stepDone[k] ? 'done' : ''}" data-action="tab" data-tab="${k}"><span class="step-n">${stepDone[k] ? ic('check') : i + 1}</span>${v}</button>`).join('')}</nav>
     </header>
     <main>${body}</main>
     <footer class="bar">
-      <div><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div>${numEl('bar', !isOpen() && c.owing.length ? c.stillOwed : c.total, 'bar-value')}</div>
-      <div class="bar-meta">${meta}</div>
+      <div class="bar-left"><div class="bar-label">${!isOpen() && c.owing.length ? 'Still owed' : 'Bill total'}</div>${numEl('bar', !isOpen() && c.owing.length ? c.stillOwed : c.total, 'bar-value')}<div class="bar-sub">${meta}</div></div>
+      ${cta}
     </footer>
     `;
 }
@@ -1192,7 +1241,7 @@ function viewHost() {
 function viewJoin() {
   const open = isOpen();
   const others = S.people;
-  return `<main class="center-screen"><div class="card hero">
+  return `${corner()}<main class="center-screen"><div class="card hero">
     ${ic('receipt', 'hero-ic')}
     <h1>${esc(S.bill.title)}</h1>
     ${open ? `<p class="muted">Pop in your name, then tap what you had.</p>
@@ -1206,7 +1255,7 @@ function viewJoin() {
 function viewCheck(me, r) {
   const amt = r.total;
   const paid = !!me.paid;
-  return `<main class="center-screen"><div class="card check-card">
+  return `${corner()}<main class="center-screen"><div class="card check-card">
     <p class="muted">${esc(S.bill.title)} · ${esc(me.name)}</p>
     ${numEl('huge', amt, 'huge', true)}
     ${paid ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
@@ -1231,23 +1280,26 @@ function viewGuest() {
   const c = calc();
   const r = c.persons[me.id];
   if (!isOpen()) return viewCheck(me, r);
-  const hasPicks = r.lines.length > 0;
+  const hasPicks = S.claims.some((x) => x.person_id === me.id); // their own taps, not 'everyone' items
   return `<header class="top"><div class="top-row">
       <div class="title">${esc(S.bill.title)}</div>
       <button class="btn small ghost" data-action="notMe">Not ${esc(me.name)}?</button>
+      ${themeBtn()}
     </div></header>
     <main>
       <p class="lead">Hi ${esc(me.name)}. Tap everything you had — shared something? Tap it too and it splits automatically.</p>
-      <section class="card"><div class="list">${groups().map((g) => claimRow(g, me.id)).join('') || '<p class="empty">Waiting for the host to add items…</p>'}</div></section>
-      ${hasPicks ? `<div class="btn-row guest-actions">
-        <button class="btn" data-action="resetMine">${ic('undo')} Start over</button>
-        <button class="btn ${me.done ? '' : 'primary'}" data-action="toggleDone">${me.done ? `${ic('check')} Done — edit` : "I'm done"}</button>
-      </div>` : ''}
+      <section class="card"><div class="list">${(() => {
+        const gs = groups();
+        const coachIdx = !hasPicks && !store.get('bs_hint_claim') ? gs.findIndex((g) => !g.splitAll) : -1;
+        return gs.map((g, i) => claimRow(g, me.id, { coach: i === coachIdx })).join('') || '<p class="empty">Waiting for the host to add items…</p>';
+      })()}</div></section>
+      ${hasPicks ? `<button class="btn ghost full small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
       <p class="hint center">${me.done ? 'All set. You can close this page — reopen the link once the host finalizes to see your total and pay.' : 'When you’ve picked everything, tap I’m done so the host knows.'}</p>
     </main>
     <footer class="bar">
-      <div><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}</div>
-      <div class="bar-meta">incl. tax & tip</div>
+      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">incl. tax & tip</div></div>
+      ${!hasPicks ? '<button class="btn cta" disabled>Pick your items</button>'
+        : me.done ? ctaBtn(`${ic('check')} Done · Edit`, 'toggleDone', '') : ctaBtn("I'm done", 'toggleDone')}
     </footer>`;
 }
 
@@ -1481,4 +1533,5 @@ function start() {
   }
 }
 window.addEventListener('popstate', start);
+applyTheme();
 start();
