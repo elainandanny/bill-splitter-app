@@ -61,6 +61,7 @@ alter table public.bill_bills  add column if not exists fee_type   text not null
 alter table public.bill_bills  add column if not exists fee_value  numeric(10,2) not null default 0;
 alter table public.bill_bills  add column if not exists disc_type  text not null default 'dollar' check (disc_type in ('dollar','percent'));
 alter table public.bill_bills  add column if not exists disc_value numeric(10,2) not null default 0;
+alter table public.bill_bills  add column if not exists accent text check (accent ~ '^#[0-9a-fA-F]{6}$');
 
 create index if not exists bill_items_bill_idx  on public.bill_items(bill_id);
 create index if not exists bill_people_bill_idx on public.bill_people(bill_id);
@@ -184,6 +185,7 @@ begin
     fee_value  = coalesce((p_patch->>'fee_value')::numeric, fee_value),
     disc_type  = coalesce(p_patch->>'disc_type', disc_type),
     disc_value = coalesce((p_patch->>'disc_value')::numeric, disc_value),
+    accent     = coalesce(p_patch->>'accent', accent),
     rounding   = coalesce(p_patch->>'rounding', rounding),
     status     = coalesce(p_patch->>'status', status)
   where id = p_bill;

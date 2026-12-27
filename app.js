@@ -51,9 +51,44 @@ const ui = {
   draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
   newPerson: '', joinName: '', pin: '', hostName: '', showPin: false,
   editing: null, editName: '', editPrice: '', editQty: '1',
-  qrOpen: false, busy: false,
+  qrOpen: false, busy: false, previewAccent: null, accentHex: '',
 };
 const pendingBillDeletes = new Set();
+
+/* ---------- accent color ---------- */
+const DEFAULT_ACCENT = '#2f5d50';
+const SWATCHES = ['#2f5d50', '#26415e', '#b5573b', '#6b3f5e', '#8a6d2f', '#2b2a27'];
+const HEX = /^#[0-9a-f]{6}$/i;
+const hexToRgb = (h) => { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; };
+const luminance = ([r, g, b]) => {
+  const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
+const mixWhite = (h, t) => '#' + hexToRgb(h).map((v) => Math.round(v + (255 - v) * t).toString(16).padStart(2, '0')).join('');
+function normalizeHex(v) {
+  let h = String(v || '').trim();
+  if (!h.startsWith('#')) h = '#' + h;
+  if (/^#[0-9a-f]{3}$/i.test(h)) h = '#' + [...h.slice(1)].map((c) => c + c).join('');
+  return HEX.test(h) ? h.toLowerCase() : null;
+}
+function currentAccent() {
+  if (ui.previewAccent) return ui.previewAccent;
+  if (HEX.test(S.bill?.accent || '')) return S.bill.accent;
+  const pref = store.get('bs_accent');
+  return HEX.test(pref || '') ? pref : DEFAULT_ACCENT;
+}
+// Accent = "you can tap this". Text on it flips between white and dark for contrast.
+function applyAccent() {
+  let h = currentAccent();
+  const dark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  if (dark && luminance(hexToRgb(h)) < 0.2) h = mixWhite(h, 0.45);
+  const L = luminance(hexToRgb(h));
+  const on = (L + 0.05) / 0.06 > 1.05 / (L + 0.05) ? '#1a1a18' : '#ffffff'; // whichever reads better
+  const root = document.documentElement.style;
+  root.setProperty('--primary', h);
+  root.setProperty('--on-primary', on);
+}
+window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', applyAccent);
 
 /* ---------- icons (thin line) ---------- */
 const ICON = {
@@ -383,6 +418,14 @@ async function hostRpc(fn, args) {
   if (error) { showErr(error); refreshSoon(); return false; }
   return true;
 }
+async function saveAccent(hex) {
+  const h = normalizeHex(hex);
+  if (!h) return;
+  ui.previewAccent = null; ui.accentHex = '';
+  store.set('bs_accent', h);
+  if (S.bill && isHost()) await updateBill({ accent: h });
+  else render();
+}
 async function updateBill(patch) {
   Object.assign(S.bill, patch);
   render();
@@ -483,6 +526,8 @@ const A = {
     ui.pin = ''; ui.showPin = false; ui.hostName = '';
     store.set('bs_host_' + id, key);
     addRecent(id, title);
+    const pref = store.get('bs_accent');
+    if (HEX.test(pref || '')) await sb.rpc('bill_update', { p_bill: id, p_key: key, p_patch: { accent: pref } });
     // Put the host on the bill automatically
     const pid = uuid();
     const { error: pErr } = await sb.from('bill_people').insert({ id: pid, bill_id: id, name: hostName, is_host: true });
@@ -616,6 +661,12 @@ const A = {
     render();
     const { error } = await sb.from('bill_items').update({ shared: on }).in('id', g.units.map((u) => u.id));
     if (error) { showErr(error); refreshSoon(); }
+  },
+  pickSwatch(d) { saveAccent(d.color); },
+  saveHex() {
+    const h = normalizeHex(ui.accentHex);
+    if (!h) { toast('Use a hex code like #2f5d50'); return; }
+    saveAccent(h);
   },
   toggleOpenOnly() { ui.openOnly = !ui.openOnly; render(); },
   toggleImport() { ui.importOpen = !ui.importOpen; render(); },
@@ -960,6 +1011,27 @@ function hostItems(c) {
       <span>Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
       <input type="checkbox" data-action="toggleRounding" ${b.rounding === 'person' ? 'checked' : ''}>
     </label>
+  </section>
+
+  ${accentCard()}`;
+}
+
+function accentCard() {
+  const cur = currentAccent();
+  return `<section class="card">
+    <h2>Accent color</h2>
+    <p class="muted small" style="margin:-6px 0 14px">Used for everything people can tap. Friends see it too.</p>
+    <div class="swatches">
+      ${SWATCHES.map((c) => `<button class="swatch ${c === cur ? 'on' : ''}" style="--c:${c}" data-action="pickSwatch" data-color="${c}" aria-label="Use ${c}"></button>`).join('')}
+      <label class="swatch wheel ${SWATCHES.includes(cur) ? '' : 'on'}" aria-label="Pick any color">
+        <input id="accentPicker" type="color" value="${cur}">
+      </label>
+    </div>
+    <div class="add-row">
+      <input id="accentHex" class="inp mono" data-model="accentHex" data-enter="saveHex" placeholder="${cur}" maxlength="7" autocapitalize="off" autocomplete="off" spellcheck="false" value="${esc(ui.accentHex)}">
+      <button class="btn" data-action="saveHex">Apply</button>
+    </div>
+    <div class="accent-preview"><button class="btn primary small" tabindex="-1">Button</button><span class="chip on">Selected</span><span class="check-demo">${ic('check')}</span></div>
   </section>`;
 }
 
@@ -1212,6 +1284,7 @@ function render() {
   else if (!S.bill) html = viewLoading();
   else html = isHost() ? viewHost() : viewGuest();
 
+  applyAccent();
   const key = screenKey();
   const prev = lastKey;
   const changed = key !== prev;
@@ -1355,10 +1428,12 @@ document.addEventListener('click', (e) => {
   if (fn) Promise.resolve(fn(el.dataset, el, e)).catch(showErr);
 });
 document.addEventListener('input', (e) => {
+  if (e.target.id === 'accentPicker') { ui.previewAccent = normalizeHex(e.target.value); applyAccent(); return; }
   const m = e.target.dataset?.model;
   if (m) ui[m] = e.target.value;
 });
 document.addEventListener('change', (e) => {
+  if (e.target.id === 'accentPicker') { saveAccent(e.target.value); return; }
   const k = e.target.dataset?.setting;
   if (!k || !S.bill || !isHost()) return;
   if (k === 'title') {
