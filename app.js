@@ -44,7 +44,7 @@ const S = { billId: null, hostKey: null, meId: null, bill: null, items: [], peop
 const ui = {
   tab: 'items', activePerson: null, openPerson: null,
   draftName: '', draftPrice: '', importText: '', importOpen: true, manualPaste: false,
-  newPerson: '', joinName: '', editing: null, editName: '', editPrice: '', editQty: '1',
+  newPerson: '', joinName: '', pin: '', showPin: false, editing: null, editName: '', editPrice: '', editQty: '1',
   qrOpen: false, busy: false,
 };
 
@@ -341,6 +341,14 @@ async function removeClaim(itemId, pid) {
   const { error } = await sb.from('bill_claims').delete().eq('item_id', itemId).eq('person_id', pid);
   if (error) { showErr(error); refreshSoon(); }
 }
+async function clearPicks(pid) {
+  if (!pid) return;
+  if (S.bill.status !== 'open') { toast('🔒 This bill is finalized'); return; }
+  S.claims = S.claims.filter((c) => c.person_id !== pid);
+  render();
+  const { error } = await sb.from('bill_claims').delete().eq('bill_id', S.billId).eq('person_id', pid);
+  if (error) { showErr(error); refreshSoon(); }
+}
 function claimPid() {
   const pid = isHost() ? ui.activePerson : S.meId;
   if (!pid) { toast('👆 Tap a person first'); return null; }
@@ -351,26 +359,45 @@ function claimPid() {
 /* ---------- actions (buttons use data-action="name") ---------- */
 const A = {
   async newBill() {
+    const pin = (store.get('bs_pin') || ui.pin).trim();
+    if (!pin) { ui.showPin = true; render(); document.getElementById('pin')?.focus(); return; }
     ui.busy = true; render();
     const id = randId(20);
     const key = randId(32);
     const title = `Dinner ${new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
-    const { error } = await sb.rpc('bill_create', { p_bill: id, p_key: key, p_title: title });
+    const { error } = await sb.rpc('bill_create', { p_bill: id, p_key: key, p_title: title, p_pin: pin });
     ui.busy = false;
-    if (error) { showErr(error); render(); return; }
+    if (error) {
+      if (/wrong host pin/i.test(error.message)) {
+        store.del('bs_pin'); ui.pin = ''; ui.showPin = true; render();
+        toast('🔒 Wrong PIN — try again');
+      } else if (/could not find the function|does not exist/i.test(error.message)) {
+        render(); toast('⚙️ Run the updated supabase-setup.sql in Supabase first');
+      } else { showErr(error); render(); }
+      return;
+    }
+    store.set('bs_pin', pin); ui.pin = ''; ui.showPin = false;
     store.set('bs_host_' + id, key);
     addRecent(id, title);
     history.pushState(null, '', '?b=' + id);
     ui.tab = 'items'; ui.importOpen = true;
     start();
   },
-  removeRecent(d) {
+  showPinBox() { ui.showPin = true; render(); document.getElementById('pin')?.focus(); },
+  async deleteBill(d) {
     const r = getRecent().find((x) => x.id === d.id);
-    if (!confirm(`Remove "${r ? r.title : 'this bill'}" from your list?`)) return;
+    if (!confirm(`Delete "${r ? r.title : 'this bill'}" for everyone?\n\nFriends' links will stop working. This can't be undone.`)) return;
+    const { error } = await sb.rpc('bill_delete', { p_bill: d.id, p_key: store.get('bs_host_' + d.id) });
+    // "Only the host" also happens when the bill already expired, so it's safe to drop it from the list
+    if (error && !/only the host/i.test(error.message)) {
+      if (/could not find the function/i.test(error.message)) toast('⚙️ Run the updated supabase-setup.sql in Supabase first');
+      else showErr(error);
+      return;
+    }
     saveRecent(getRecent().filter((x) => x.id !== d.id));
     store.del('bs_host_' + d.id);
     render();
-    toast('🗑️ Removed');
+    toast('🗑️ Bill deleted');
   },
   home() { history.pushState(null, '', location.pathname); start(); },
   retry() { start(); },
@@ -435,6 +462,24 @@ const A = {
     S.claims = S.claims.filter((c) => !del.has(c.item_id));
     render();
     for (const u of g.units) await hostRpc('bill_delete_item', { p_item: u.id });
+  },
+  async clearItems() {
+    if (!confirm(`Remove all ${S.items.length} items?\n\nEveryone's picks will be cleared too.`)) return;
+    S.items = []; S.claims = [];
+    render();
+    toast('🧹 Items cleared');
+    await hostRpc('bill_clear_items', {});
+  },
+  async resetMine() {
+    if (!confirm('Clear everything you picked and start over?')) return;
+    await clearPicks(S.meId);
+    toast('↺ Cleared — tap your items again');
+  },
+  async resetPerson() {
+    const pid = ui.activePerson;
+    if (!pid || !confirm(`Clear everything ${nameOf(pid)} picked?`)) return;
+    await clearPicks(pid);
+    toast(`↺ Cleared ${nameOf(pid)}'s picks`);
   },
   toggleImport() { ui.importOpen = !ui.importOpen; render(); },
   copyPrompt() { copy(RECEIPT_PROMPT, '📋 Prompt copied — now open ChatGPT'); },
@@ -583,17 +628,25 @@ function viewMessage(title, text) {
 
 function viewHome() {
   const recent = getRecent();
+  const isHostPhone = !!store.get('bs_pin') || recent.length > 0;
+  const pinBox = `
+    <input id="pin" class="inp big" data-model="pin" data-enter="newBill" type="password" inputmode="text" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
+    <button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>`;
+  const needPin = !store.get('bs_pin');
   return `<main class="center-screen">
     <div class="card hero home-hero">
-      <div class="emoji-stack">🍔🍟🥤</div>
+      <div class="emoji">🧾</div>
       <h1>Split it.</h1>
-      <p class="muted">Snap the receipt, share a QR code, everyone taps what they had. No math, no awkward reminders.</p>
-      <button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>
+      ${isHostPhone || ui.showPin ? `
+        <p class="muted">Snap the receipt, share a QR code, everyone taps what they had. No math, no awkward reminders.</p>
+        ${needPin && ui.showPin ? pinBox : needPin ? `<button class="btn primary full big" data-action="showPinBox">✨ Start a new bill</button>` : `<button class="btn primary full big" data-action="newBill" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'Starting…' : '✨ Start a new bill'}</button>`}` : `
+        <p class="muted">Got a link or QR code from whoever's paying? Open it to join the bill.</p>
+        <button class="btn ghost full small" data-action="showPinBox">I'm the host</button>`}
     </div>
     ${recent.length ? `<section class="card"><h2>🕓 Recent bills</h2><div class="list">
       ${recent.map((r) => `<div class="row">
         <a class="row-main" href="?b=${encodeURIComponent(r.id)}"><span class="row-name">🧾 ${esc(r.title)}</span><span class="muted small">${new Date(r.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span></a>
-        <button class="icon-btn" data-action="removeRecent" data-id="${esc(r.id)}" aria-label="Remove ${esc(r.title)}">🗑️</button>
+        <button class="icon-btn" data-action="deleteBill" data-id="${esc(r.id)}" aria-label="Delete ${esc(r.title)}">🗑️</button>
       </div>`).join('')}
     </div></section>` : ''}
   </main>`;
@@ -670,6 +723,7 @@ function hostItems(c) {
       <button class="btn primary" data-action="addItem" aria-label="Add item">Add</button>
     </div>
     <p class="hint">Tap an item to edit it or change the quantity.</p>
+    ${S.items.length ? `<button class="btn ghost full small danger-text" data-action="clearItems">🧹 Clear all items</button>` : ''}
   </section>
 
   <section class="card">
@@ -736,6 +790,7 @@ function hostSplit(c) {
       <button class="btn" data-action="addPersonHost">Add</button>
     </div>
     <p class="hint">${active ? `👆 Tap everything <b>${esc(nameOf(active))}</b> had.` : 'Tap a person, then tap their items. Friends who join with the QR code pick their own.'}</p>
+    ${active && S.claims.some((x) => x.person_id === active) ? `<button class="btn ghost full small" data-action="resetPerson">↺ Clear ${esc(nameOf(active))}'s picks</button>` : ''}
   </section>
   <section class="card">
     <h2>🍽️ Items</h2>
@@ -857,7 +912,8 @@ function viewGuest() {
     <main>
       <p class="lead">Hey ${esc(me.name)} 👋 Tap everything you had. Shared something? Tap it too and it splits automatically.</p>
       <section class="card"><div class="list">${groups().map((g) => claimRow(g, me.id)).join('') || '<p class="empty">⏳ Waiting for the host to add items…</p>'}</div></section>
-      <p class="hint center">When everyone's done, the host finalizes and your total pops up here with a Venmo button 💸</p>
+      ${S.claims.some((x) => x.person_id === me.id) ? `<button class="btn full" data-action="resetMine">↺ Start over</button>` : ''}
+      <p class="hint center">All done? You can close this page 📴 When the host finalizes, reopen this link to see your total and pay.</p>
     </main>
     <footer class="bar">
       <div><div class="bar-label">Your total so far</div><div class="bar-value">${money(r.total)}</div></div>

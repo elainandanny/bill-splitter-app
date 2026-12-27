@@ -1,34 +1,38 @@
 :root {
-  --bg: #f6f4ff;
+  --bg: #f1faf6;
   --card: #ffffff;
-  --text: #1c1530;
-  --muted: #6e6787;
-  --line: #ebe7f7;
-  --soft: #f3f0fc;
-  --primary: #6d4aff;
-  --primary-2: #ff5fa2;
-  --primary-soft: #efeaff;
+  --text: #0f1f19;
+  --muted: #5b6f66;
+  --line: #e0eee7;
+  --soft: #edf7f2;
+  --primary: #059669;
+  --mid: #0d9488;
+  --primary-2: #0891b2;
+  --primary-soft: #dcf5ea;
   --on-primary: #ffffff;
-  --good: #12b886;
-  --warn: #e8590c;
+  --good: #059669;
+  --warn: #d9480f;
   --warn-bg: #fff1e6;
   --danger: #e03131;
   --venmo: #008cff;
   --radius: 22px;
-  --grad: linear-gradient(135deg, var(--primary) 0%, #a24bff 55%, var(--primary-2) 100%);
-  --shadow: 0 1px 2px rgba(28, 21, 48, .04), 0 8px 24px -12px rgba(76, 52, 160, .18);
+  --grad: linear-gradient(135deg, var(--primary) 0%, var(--mid) 50%, var(--primary-2) 100%);
+  --shadow: 0 1px 2px rgba(15, 31, 25, .04), 0 8px 24px -12px rgba(5, 120, 90, .2);
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #0e0b1a;
-    --card: #1a1530;
-    --text: #f4f1ff;
-    --muted: #a59fc0;
-    --line: #2b2545;
-    --soft: #231d3b;
-    --primary: #8b6cff;
-    --primary-2: #ff6fb0;
-    --primary-soft: #2a2150;
+    --bg: #07120e;
+    --card: #0f1d18;
+    --text: #ecfdf5;
+    --muted: #93ada2;
+    --line: #1f3329;
+    --soft: #16271f;
+    --primary: #34d399;
+    --mid: #2dd4bf;
+    --primary-2: #22d3ee;
+    --primary-soft: #123528;
+    --on-primary: #04231a;
+    --good: #34d399;
     --warn: #ffa94d;
     --warn-bg: #3a2210;
     --shadow: 0 8px 24px -12px rgba(0, 0, 0, .6);
@@ -147,7 +151,7 @@ textarea.inp { resize: vertical; font-family: ui-monospace, Menlo, monospace; fo
 .person.on { background: var(--primary); border-color: var(--primary); }
 .person.on > button { color: var(--on-primary); }
 .person.on .muted { color: color-mix(in srgb, var(--on-primary) 70%, transparent); }
-.person.on .avatar { background: rgba(255, 255, 255, .25); color: #fff; }
+.person.on .avatar { background: color-mix(in srgb, var(--on-primary) 20%, transparent); color: var(--on-primary); }
 .person .x { padding: 6px 12px 6px 0; }
 .avatar { width: 30px; height: 30px; border-radius: 50%; display: inline-grid; place-items: center; background: var(--primary-soft); color: var(--primary); font-size: 13px; font-weight: 800; flex-shrink: 0; }
 
@@ -239,7 +243,7 @@ textarea.inp { resize: vertical; font-family: ui-monospace, Menlo, monospace; fo
 .copy { font-size: 14px; color: var(--primary); font-weight: 800; }
 
 /* QR sheet */
-.sheet-bg { position: fixed; inset: 0; z-index: 30; background: rgba(14, 11, 26, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .2s ease-out; }
+.sheet-bg { position: fixed; inset: 0; z-index: 30; background: rgba(4, 20, 14, .5); display: flex; align-items: flex-end; justify-content: center; animation: fade .2s ease-out; }
 .sheet { width: 100%; max-width: 560px; background: var(--card); border-radius: 28px 28px 0 0; padding: 22px 20px calc(env(safe-area-inset-bottom) + 16px); display: flex; flex-direction: column; gap: 10px; animation: up .28s cubic-bezier(.2, .9, .3, 1.2); }
 .sheet h2 { text-align: center; font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
 .qr { background: #fff; border-radius: 20px; padding: 14px; width: min(76vw, 300px); margin: 6px auto; box-shadow: 0 0 0 4px var(--primary-soft); }
@@ -255,3 +259,5 @@ textarea.inp { resize: vertical; font-family: ui-monospace, Menlo, monospace; fo
   box-shadow: 0 10px 30px -10px rgba(0, 0, 0, .4);
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+.btn.danger-text { color: var(--danger); margin-top: 6px; }

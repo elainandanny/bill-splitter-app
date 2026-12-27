@@ -23,6 +23,12 @@ create table if not exists public.bill_secrets (
   host_key  text not null
 );
 
+-- Host PIN: only someone with the PIN can start new bills.
+create table if not exists public.bill_admin (
+  id          int primary key default 1 check (id = 1),
+  create_pin  text not null
+);
+
 create table if not exists public.bill_items (
   id        uuid primary key,
   bill_id   text not null references public.bill_bills(id) on delete cascade,
@@ -52,6 +58,7 @@ create index if not exists bill_claims_bill_idx on public.bill_claims(bill_id);
 -- ---------- Row level security ----------
 alter table public.bill_bills   enable row level security;
 alter table public.bill_secrets enable row level security;
+alter table public.bill_admin   enable row level security;
 alter table public.bill_items   enable row level security;
 alter table public.bill_people  enable row level security;
 alter table public.bill_claims  enable row level security;
@@ -97,9 +104,14 @@ begin
   end if;
 end $$;
 
-create or replace function public.bill_create(p_bill text, p_key text, p_title text) returns void
+drop function if exists public.bill_create(text, text, text);  -- old version without a PIN
+
+create or replace function public.bill_create(p_bill text, p_key text, p_title text, p_pin text) returns void
 language plpgsql security definer set search_path = public as $$
 begin
+  if not exists (select 1 from bill_admin where id = 1 and create_pin = p_pin) then
+    raise exception 'Wrong host PIN';
+  end if;
   if length(p_bill) < 16 or length(p_key) < 24 then
     raise exception 'Invalid bill id';
   end if;
@@ -107,6 +119,22 @@ begin
   delete from bill_bills where created_at < now() - interval '30 days';
   insert into bill_bills (id, title) values (p_bill, coalesce(nullif(left(p_title, 60), ''), 'Bill'));
   insert into bill_secrets (bill_id, host_key) values (p_bill, p_key);
+end $$;
+
+-- Deletes the whole bill (items, people, picks) for everyone.
+create or replace function public.bill_delete(p_bill text, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  delete from bill_bills where id = p_bill;
+end $$;
+
+-- Removes every item (and everyone's picks) from a bill.
+create or replace function public.bill_clear_items(p_bill text, p_key text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  delete from bill_items where bill_id = p_bill;
 end $$;
 
 create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
@@ -157,9 +185,12 @@ grant select on public.bill_bills, public.bill_items, public.bill_people, public
 grant insert on public.bill_people to anon, authenticated;
 grant insert, delete on public.bill_claims to anon, authenticated;
 revoke all on public.bill_secrets from anon, authenticated;
+revoke all on public.bill_admin from anon, authenticated;
 grant execute on function
   public.bill_is_open(text),
-  public.bill_create(text, text, text),
+  public.bill_create(text, text, text, text),
+  public.bill_delete(text, text),
+  public.bill_clear_items(text, text),
   public.bill_update(text, text, jsonb),
   public.bill_add_items(text, text, jsonb),
   public.bill_delete_item(text, text, uuid),
@@ -176,4 +207,21 @@ begin
     exception when duplicate_object then null;
     end;
   end loop;
+end $$;
+
+-- ---------- Your host PIN ----------
+-- First time: replace CHANGE-ME below with your own PIN (at least 6 characters), then Run.
+-- Running this file again later without changing it keeps your current PIN.
+do $$
+declare new_pin text := 'CHANGE-ME';
+begin
+  if new_pin = 'CHANGE-ME' then
+    if exists (select 1 from public.bill_admin) then return; end if;
+    raise exception 'Set your host PIN: replace CHANGE-ME at the bottom of this script with at least 6 characters, then Run again.';
+  end if;
+  if length(new_pin) < 6 then
+    raise exception 'Host PIN must be at least 6 characters.';
+  end if;
+  insert into public.bill_admin (id, create_pin) values (1, new_pin)
+  on conflict (id) do update set create_pin = excluded.create_pin;
 end $$;
