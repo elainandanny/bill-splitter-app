@@ -683,21 +683,6 @@ const A = {
     toast(on ? `${g.name} is split with everyone` : `${g.name} is back to tap-to-claim`);
     await hostRpc('bill_add_items', { p_items: g.units });
   },
-  async toggleShared(d) {
-    const g = groupByKey(d.key);
-    if (!g || !isOpen()) return;
-    const on = !g.shared;
-    for (const u of g.units) u.shared = on;
-    render();
-    const { error } = await sb.from('bill_items').update({ shared: on }).in('id', g.units.map((u) => u.id));
-    if (error) { showErr(error); refreshSoon(); }
-  },
-  pickSwatch(d) { saveAccent(d.color); },
-  saveHex() {
-    const h = normalizeHex(ui.accentHex);
-    if (!h) { toast('Use a hex code like #2f5d50'); return; }
-    saveAccent(h);
-  },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
     applyTheme(); applyAccent(); render();
@@ -1089,9 +1074,8 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
     if (open) names.push(`<span class="left">${q > 1 ? `${open} left` : 'Nobody yet'}</span>`);
     who = names.join(', ');
   }
-  const sharedTag = g.shared && !g.splitAll ? '<span class="tag">Shared · tap to join</span> ' : '';
   const hint = q > 1 && pid && !mineUnits && !g.splitAll && isOpen() ? ' · tap to take 1' : '';
-  const showFooter = mineUnits && isOpen();
+  const showFooter = mineUnits && isOpen() && q > 1;
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
   return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
@@ -1099,17 +1083,16 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
         <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : pid && isOpen() ? ic('plus', 'faint') : ''}</span>
         <span class="claim-main">
           <span class="claim-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}</span>
-          <span class="claim-who">${coach ? '<span class="coach-text">Tap if you had this</span>' : `${sharedTag}${who}${hint}`}</span>
+          <span class="claim-who">${coach ? '<span class="coach-text">Tap if you had this</span>' : `${who}${hint}`}</span>
         </span>
         ${priceCol(g)}
       </button>
       ${host ? `<button class="everyone ${g.splitAll ? 'on' : ''}" data-action="everyone" data-key="${esc(g.key)}" aria-label="Split ${esc(g.name)} with everyone" title="Split with everyone">${ic('users')}</button>` : ''}
     </div>
     ${showFooter ? `<div class="stepper">
-      <span class="stepper-label">${q > 1 ? `${pid === S.meId ? '' : meLabel + ': '}<b>${mineUnits}</b> of ${q}` : ''}</span>
-      <button class="link-btn" data-action="toggleShared" data-key="${esc(g.key)}">${g.shared ? 'Not shared' : 'Sharing this?'}</button>
-      ${q > 1 ? `<button data-action="minus" data-key="${esc(g.key)}" aria-label="One less">${ic('minus')}</button>
-      <button data-action="plus" data-key="${esc(g.key)}" aria-label="One more">${ic('plus')}</button>` : ''}
+      <span class="stepper-label">${pid === S.meId ? '' : meLabel + ': '}<b>${mineUnits}</b> of ${q}</span>
+      <button data-action="minus" data-key="${esc(g.key)}" aria-label="One less">${ic('minus')}</button>
+      <button data-action="plus" data-key="${esc(g.key)}" aria-label="One more">${ic('plus')}</button>
     </div>` : ''}
   </div>`;
 }
@@ -1118,7 +1101,7 @@ function hostSplit(c) {
   const active = ui.activePerson;
   let gs = groups();
   const total = gs.length;
-  if (ui.openOnly) gs = gs.filter((g) => !g.splitAll && (groupShares(g).open > 0 || g.shared));
+  if (ui.openOnly) gs = gs.filter((g) => !g.splitAll && groupShares(g).open > 0);
   const doneCount = S.people.filter((p) => p.done && !p.is_host).length;
   const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
