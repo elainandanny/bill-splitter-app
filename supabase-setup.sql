@@ -588,6 +588,29 @@ end $$;
 
 grant execute on function public.bill_save_receipt(text, text, jsonb), public.bill_delete_receipt(text, text, uuid) to anon, authenticated;
 
+-- ---------- Added in v7: one account paying for several people (couples) ----------
+alter table public.bill_people add column if not exists seats smallint not null default 1;
+alter table public.bill_claims add column if not exists portions smallint;
+do $$ begin
+  alter table public.bill_people add constraint bill_people_seats_ck check (seats between 1 and 10);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.bill_claims add constraint bill_claims_portions_ck check (portions between 1 and 10);
+exception when duplicate_object then null; end $$;
+grant insert (id, bill_id, name, seats) on public.bill_people to anon, authenticated;
+grant update (done, paid, name, seats) on public.bill_people to anon, authenticated;
+
+-- How many of a person's group shared one item (null = all of them). Only while the bill is open.
+create or replace function public.bill_set_portions(p_bill text, p_item uuid, p_person uuid, p_n int) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if not public.bill_is_open(p_bill) then raise exception 'This bill is finalized'; end if;
+  update public.bill_claims set portions = case when p_n is null then null else greatest(1, least(10, p_n)) end
+   where bill_id = p_bill and item_id = p_item and person_id = p_person;
+end $$;
+revoke all on function public.bill_set_portions(text, uuid, uuid, int) from public;
+grant execute on function public.bill_set_portions(text, uuid, uuid, int) to anon, authenticated;
+
 -- ---------- Live updates ----------
 do $$
 declare t text;

@@ -53,7 +53,7 @@ const ui = {
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
   expanded: new Set(), renaming: null, renameText: '', focusTitle: false,
   view: 'home', dupOf: null, merging: false, hideCheck: false,
-  drafts: {}, importTarget: 'new',
+  drafts: {}, importTarget: 'new', joinSeats: 1,
 };
 const pendingBillDeletes = new Set();
 
@@ -287,13 +287,28 @@ function claimersOf(unitId) {
   return S.claims.filter((c) => c.item_id === unitId && personOf(c.person_id)).map((c) => c.person_id);
 }
 
+// Seats: one account can pay for several people (a couple = 2)
+const seatsOf = (pid) => Math.max(1, Math.min(10, Math.round(num(personOf(pid)?.seats) || 1)));
+const plusTag = (pid) => (seatsOf(pid) > 1 ? ` <span class="plus1">+${seatsOf(pid) - 1}</span>` : '');
+// How many of this person's group shared this item: "everyone" items count all of them; picks default to all, set per item
+function weightOf(itemId, pid) {
+  const s = seatsOf(pid);
+  const it = itemById(itemId);
+  if (!it || it.split_all || isCredit(it)) return s;
+  const c = S.claims.find((x) => x.item_id === itemId && x.person_id === pid);
+  return c && c.portions ? Math.min(num(c.portions), s) : s;
+}
+const weightsOf = (itemId, ids) => ids.map((id) => weightOf(itemId, id));
+
 function groupShares(g) {
   const shares = new Map();
   let open = 0;
   for (const u of g.units) {
     const ids = claimersOf(u.id);
     if (!ids.length) open++;
-    for (const id of ids) shares.set(id, (shares.get(id) || 0) + 1 / ids.length);
+    const ws = weightsOf(u.id, ids);
+    const W = ws.reduce((s, w) => s + w, 0);
+    ids.forEach((id, k) => shares.set(id, (shares.get(id) || 0) + ws[k] / W));
   }
   return { shares, open };
 }
@@ -335,11 +350,13 @@ function calc() {
       if (isCredit(it)) continue;
       const ids = byItem[it.id];
       if (!ids.length) { unassigned.push(it); missing = true; continue; }
-      const share = num(it.price) / ids.length;
-      for (const id of ids) {
+      const ws = weightsOf(it.id, ids);
+      const W = ws.reduce((s, w) => s + w, 0);
+      ids.forEach((id, k) => {
+        const share = (num(it.price) * ws[k]) / W;
         subs[id] = (subs[id] || 0) + share;
-        persons[id].lines.push({ item: it, amount: share, split: ids.length, rid: rec.id });
-      }
+        persons[id].lines.push({ item: it, amount: share, split: W, w: ws[k], rid: rec.id });
+      });
     }
     // Each person's part of this receipt; leftover pennies go to the largest remainders
     const ids = Object.keys(subs).filter((id) => subs[id] > 0);
@@ -392,13 +409,15 @@ function calc() {
 function personLines(r) {
   const agg = new Map();
   for (const l of r.lines) {
-    const k = `${l.rid}|${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}`;
-    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, count: 0, amount: 0, rid: l.rid };
+    const k = `${l.rid}|${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}|${l.w}`;
+    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, w: l.w || 1, count: 0, amount: 0, rid: l.rid };
     a.count++; a.amount += l.amount;
     agg.set(k, a);
   }
   return [...agg.values()];
 }
+// "÷3" for one share of three, "2/3" for two shares of three
+const splitTag = (a) => (a.split > 1 && a.w < a.split ? (a.w > 1 ? `${a.w}/${a.split}` : `÷${a.split}`) : '');
 const lineLabel = (a) => `${a.count > 1 ? a.count + '× ' : ''}${a.name}`;
 
 function parseReceipt(text) {
@@ -1077,7 +1096,7 @@ const A = {
       share({ text: `${r.person.name}, you paid more than your share of ${billTitle()} — I owe you ${money(-r.net)}. Sending it now.\nDetails: ${guestLink()}` });
       return;
     }
-    const lines = personLines(r).map((a) => `• ${lineLabel(a)}${a.split > 1 ? ` (split ${a.split} ways)` : ''}: ${money(a.amount)}`).join('\n');
+    const lines = personLines(r).map((a) => `• ${lineLabel(a)}${splitTag(a) ? ` (${a.w > 1 ? `${a.w} of ${a.split} shares` : `split ${a.split} ways`})` : ''}: ${money(a.amount)}`).join('\n');
     const extras = [`Tax ${money(r.tax)}`, `Tip ${money(r.tip)}`];
     if (r.fee) extras.push(`Fees ${money(r.fee)}`);
     if (r.disc) extras.push(`Discount -${money(r.disc)}`);
@@ -1118,8 +1137,9 @@ const A = {
     const twin = S.people.find((p) => p.name.trim().toLowerCase() === name.toLowerCase());
     if (twin && !d?.force) { ui.dupOf = twin.id; render(); return; }
     ui.dupOf = null;
-    const p = await addPerson(name);
-    if (p) { S.meId = p.id; store.set('bs_me_' + S.billId, p.id); ui.joinName = ''; render(); }
+    const seats = ui.joinSeats > 1 ? ui.joinSeats : 0;
+    const p = await addPerson(name, seats ? { seats } : {});
+    if (p) { S.meId = p.id; store.set('bs_me_' + S.billId, p.id); ui.joinName = ''; ui.joinSeats = 1; render(); }
   },
   renameStart(d) {
     const p = personOf(d.id);
@@ -1141,6 +1161,27 @@ const A = {
     else render();
   },
   joinAnyway() { return A.join({ force: true }); },
+  joinSeats(d) { ui.joinSeats = num(d.n) || 1; render(); },
+  async setSeats(d) {
+    const p = personOf(d.id);
+    if (!p || !editable()) return;
+    const n = Math.max(1, Math.min(10, num(d.n) || 1));
+    if (seatsOf(p.id) === n) return;
+    await setPersonFlags(p.id, { seats: n });
+    toast(n > 1 ? `${p.name} +${n - 1} — shared items count ${n} people` : `${p.name} — just one person`);
+  },
+  async portion(d) {
+    if (!editable()) return;
+    const c = S.claims.find((x) => x.item_id === d.item && x.person_id === d.id);
+    if (!c) return;
+    const s = seatsOf(d.id);
+    const cur = weightOf(d.item, d.id);
+    const next = cur <= 1 ? s : cur - 1; // 2 → 1 → 2 (3 → 2 → 1 → 3)
+    c.portions = next === s ? null : next;
+    render();
+    const { error } = await sb.rpc('bill_set_portions', { p_bill: S.billId, p_item: d.item, p_person: d.id, p_n: c.portions });
+    if (error) { showErr(error); refreshSoon(); }
+  },
   mergeStart() { ui.merging = !ui.merging; render(); },
   async mergeInto(d) {
     if (!editable()) return;
@@ -1188,11 +1229,17 @@ const A = {
 const numEl = (key, value, cls, fromZero = false) =>
   `<div class="${cls}" data-num="${key}" data-val="${round2(value)}"${fromZero ? ' data-fromzero="1"' : ''}>${money(value)}</div>`;
 const themeBtn = (cls = '') => `<button class="icon-btn theme-btn ${cls}" data-action="toggleTheme" aria-label="Switch to ${isDark() ? 'light' : 'dark'} mode">${ic(isDark() ? 'sun' : 'moon')}</button>`;
-const renameBox = () => `<div class="rename-box">
+// "Paying for: Just me · +1 · +2 · +3"
+const seatsPicker = (val, action, id = '') => `<div class="seats-row"><span class="muted small">Paying for</span><div class="seg">
+    ${[1, 2, 3, 4].map((n) => `<button class="${val === n ? 'on' : ''}" data-action="${action}" data-n="${n}"${id ? ` data-id="${id}"` : ''} aria-pressed="${val === n}">${n === 1 ? 'Just me' : '+' + (n - 1)}</button>`).join('')}
+  </div></div>`;
+const renameBox = () => `<div class="rename-wrap"><div class="rename-box">
     <input id="renameText" class="inp" data-model="renameText" data-enter="renameSave" maxlength="40" value="${esc(ui.renameText || '')}" autocomplete="given-name">
     <button class="btn" data-action="renameCancel">Cancel</button>
     <button class="btn primary" data-action="renameSave">Save</button>
-  </div>`;
+  </div>
+  ${isOpen() ? seatsPicker(seatsOf(ui.renaming), 'setSeats', ui.renaming) : ''}
+  ${isOpen() ? '<p class="muted small seats-hint">Paying for a partner too? Shared items count you as more than one.</p>' : ''}</div>`;
 const hostName = () => S.people.find((p) => p.is_host)?.name || 'the host';
 const ctaBtn = (label, action, cls = 'primary') => `<button class="btn ${cls} cta" data-action="${action}">${label}</button>`;
 const sumLine = (label, n, cls = '') => `<div class="sum ${cls}"><span>${label}</span><span>${money(n)}</span></div>`;
@@ -1482,6 +1529,30 @@ function withHeads(gs, row) {
   }).join('');
 }
 
+// On items shared with others: "Elaina ×2" — tap for "just one of us" (×1)
+function portionChips(g, pid, host) {
+  if (g.splitAll || g.credit) return '';
+  const chips = [];
+  // Number the chips only when more than one of this dish needs one
+  const multi = g.units.filter((u) => { const ids = claimersOf(u.id); return ids.length > 1 && ids.some((id) => seatsOf(id) > 1 && (host || id === S.meId)); }).length > 1;
+  g.units.forEach((u, i) => {
+    const ids = claimersOf(u.id);
+    if (ids.length < 2) return;
+    for (const id of ids) {
+      if (seatsOf(id) < 2) continue;
+      if (!host && id !== S.meId) continue;
+      const w = weightOf(u.id, id);
+      const who = id === S.meId && !host ? 'You' : esc(nameOf(id));
+      const lbl = `${multi ? `#${i + 1} ` : ''}${who} ×${w}`;
+      chips.push(isOpen()
+        ? `<button class="chip portion ${w < seatsOf(id) ? 'one' : ''}" data-action="portion" data-item="${u.id}" data-id="${id}" aria-label="${esc(nameOf(id))} counts as ${w} on this item. Tap to change.">${lbl}</button>`
+        : `<span class="chip portion">${lbl}</span>`);
+    }
+  });
+  if (!chips.length) return '';
+  return `<div class="portion-row"><span class="muted small">${host ? 'Shared by' : 'How many of you?'}</span>${chips.join('')}</div>`;
+}
+
 function claimRow(g, pid, { host = false, coach = false } = {}) {
   const q = g.units.length;
   const { shares, open } = groupShares(g);
@@ -1490,7 +1561,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
   if (g.credit) who = 'Discount · taken off everyone';
   else if (g.splitAll) who = 'Everyone';
   else {
-    const names = [...shares.entries()].map(([id, n]) => esc(nameOf(id)) + shareLabel(n));
+    const names = [...shares.entries()].map(([id, n]) => esc(nameOf(id)) + plusTag(id) + shareLabel(n));
     if (open) names.push(`<span class="left">${q > 1 ? `${open} left` : 'Nobody yet'}</span>`);
     who = names.join(', ');
   }
@@ -1508,6 +1579,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
         ${priceCol(g)}
       </button>
     </div>
+    ${portionChips(g, pid, host)}
     ${expanded && pid ? `<div class="slots">
       ${g.units.map((u, i) => {
         const ids = claimersOf(u.id);
@@ -1531,7 +1603,7 @@ function hostSplit(c) {
   <section class="card">
     <h2>People${guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>
     <div class="chips wrap ${!active && S.people.length ? 'coach-chips' : ''}">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
-        <button data-action="pickPerson" data-id="${p.id}" aria-pressed="${active === p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
+        <button data-action="pickPerson" data-id="${p.id}" aria-pressed="${active === p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${plusTag(p.id)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
         ${active === p.id && !p.is_host && isOpen() ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
       </span>`).join('') || `<div class="empty-state small">${ic('users')}<p>No one has joined yet.</p><button class="btn small primary" data-action="qr">${ic('qr')} Show QR code</button></div>`}</div>
     <div class="add-row">
@@ -1569,7 +1641,7 @@ function breakdown(r) {
   const rows = lines.map((a) => {
     let h = '';
     if (multiReceipt() && a.rid !== last) { last = a.rid; h = `<div class="bd-head">${esc(receiptLabel(recById(a.rid)))}</div>`; }
-    return h + `<div class="sum"><span>${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`;
+    return h + `<div class="sum"><span>${esc(lineLabel(a))}${splitTag(a) ? ` <span class="muted">${splitTag(a)}</span>` : ''}</span><span>${money(a.amount)}</span></div>`;
   }).join('');
   const paidRows = r.paidFor.map((p) => `<div class="sum good-line"><span>You paid ${esc(receiptLabel(recById(p.rid)))}</span><span>${money(-p.amount)}</span></div>`).join('');
   return `<div class="bd">
@@ -1595,7 +1667,7 @@ function hostTotals(c) {
     const tag = p.is_host ? 'share' : owesYou ? 'owes you' : youOwe ? 'you owe' : 'square';
     return `<div class="person-card">
       <div class="pc-row">
-        <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}</span><span class="pc-amt"><span class="amt big ${youOwe ? 'warn' : ''}">${money(shown)}</span>${c.multiPayer ? `<span class="pc-tag">${tag}</span>` : ''}</span></button>
+        <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}${plusTag(p.id)}</span><span class="pc-amt"><span class="amt big ${youOwe ? 'warn' : ''}">${money(shown)}</span>${c.multiPayer ? `<span class="pc-tag">${tag}</span>` : ''}</span></button>
         ${status}
       </div>
       ${open ? `${breakdown(r)}${!p.is_host && (owesYou || youOwe) ? `<div class="btn-row"><button class="btn" data-action="sharePerson" data-id="${p.id}">${ic('message')} Text ${esc(p.name)}</button></div>` : ''}` : ''}
@@ -1688,13 +1760,14 @@ function viewJoin() {
     <p class="muted small">${S.people.length} ${S.people.length === 1 ? 'person' : 'people'} so far${S.items.length ? ` · ${S.items.length} items` : ''}</p>
     ${open ? `<p class="muted">Add your name, then tap what you had.</p>
       <input id="joinName" class="inp big" data-model="joinName" data-enter="join" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.joinName)}">
+      ${seatsPicker(ui.joinSeats, 'joinSeats')}
       ${ui.dupOf && personOf(ui.dupOf) ? `<div class="dup-box">
         <p>There's already a <b>${esc(personOf(ui.dupOf).name)}</b> on this bill. Is that you?</p>
         <button class="btn primary full" data-action="pickMe" data-id="${ui.dupOf}">Yes, that's me</button>
         <button class="btn full" data-action="joinAnyway">No, I'm someone else</button>
       </div>` : '<button class="btn primary full big" data-action="join">Continue</button>'}` : '<p class="muted">This bill is finalized.</p>'}
     ${others.length ? `<p class="muted small">${open ? 'Already added? Tap your name:' : 'Tap your name to see your total:'}</p>
-      <div class="chips wrap center">${others.map((p) => `<button class="chip" data-action="pickMe" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div>` : ''}
+      <div class="chips wrap center">${others.map((p) => `<button class="chip" data-action="pickMe" data-id="${p.id}">${esc(p.name)}${plusTag(p.id)}</button>`).join('')}</div>` : ''}
   </div></main>`;
 }
 
@@ -1703,10 +1776,11 @@ function viewCheck(me, r) {
   const back = r.net < -0.004 ? -r.net : 0;
   const paid = !!me.paid;
   return `${corner()}<main class="center-screen"><div class="card check-card">
-    <p class="muted">${esc(billTitle())} · <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button></p>
+    <p class="muted">${esc(billTitle())} · <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)}${plusTag(me.id)} ${ic('pencil')}</button></p>
     ${ui.renaming === me.id ? renameBox() : ''}
     <p class="owe-line">${amt > 0 ? `You owe ${esc(hostName())}` : back ? `${esc(hostName())} owes you` : 'You’re all square'}</p>
     ${numEl('huge', amt || back, 'huge', true)}
+    ${seatsOf(me.id) > 1 ? `<p class="muted small covers">Covers ${seatsOf(me.id)} people</p>` : ''}
     ${paid && amt > 0 ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
     ${back ? (paid ? `<p class="paid-note">${ic('check')} Received</p>` : `<p class="muted">You paid more than your share. ${esc(hostName())} will send you ${money(back)}.</p>`) : ''}
     <button class="details-toggle" data-action="toggleDetails" aria-expanded="${ui.showDetails}">${ui.showDetails ? 'Hide details' : 'See details'} ${ic(ui.showDetails ? 'minus' : 'plus')}</button>
@@ -1742,7 +1816,7 @@ function viewGuest() {
       <button class="btn small" data-action="qr" aria-label="Show QR code">${ic('qr')} Share</button>
     </div></header>
     <main>
-      ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
+      ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)}${plusTag(me.id)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
       ${autoBanner() || (done ? `<section class="done-banner">
         <span class="done-ic">${ic('check')}</span>
         <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div></div>

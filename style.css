@@ -684,3 +684,16 @@ body.scrolled .top .title { font-size: 20px; }
 .you-owe{display:flex;gap:10px;align-items:flex-start;margin-top:12px;padding-top:12px;border-top:1px solid var(--line);font-size:.95rem;line-height:1.5}
 .you-owe svg{width:20px;height:20px;flex:none;margin-top:2px;color:var(--ink)}
 .owe-line{margin:0 0 4px;color:var(--muted);font-weight:500}
+
+/* ---- Paying for more than one (couples) ---- */
+.plus1{display:inline-block;margin-left:4px;padding:0 6px;border-radius:999px;background:var(--soft,rgba(127,127,127,.12));color:var(--ink);font-size:.75em;font-weight:650;line-height:1.5;vertical-align:1px}
+.seats-row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:10px 0 4px;text-align:left}
+.seats-row .seg{display:flex;background:var(--soft,rgba(127,127,127,.1));border-radius:999px;padding:3px}
+.seats-row .seg button{white-space:nowrap;border:0;background:transparent;font:inherit;font-size:.88rem;font-weight:600;color:var(--muted);padding:7px 11px;border-radius:999px;min-height:34px;cursor:pointer;transition:background .2s,color .2s}
+.seats-row .seg button.on{background:var(--card,#fff);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.rename-wrap{margin:6px 0 10px}
+.seats-hint{margin:2px 0 0;text-align:left}
+.portion-row{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0 4px 10px 44px}
+.chip.portion{font-size:.82rem;padding:5px 10px;min-height:30px;border-color:var(--primary);color:var(--ink);font-weight:600}
+.chip.portion.one{border-style:dashed;color:var(--muted);border-color:var(--line)}
+.covers{margin-top:-4px}
