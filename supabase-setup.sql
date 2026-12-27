@@ -411,45 +411,6 @@ begin
   return 'ok';
 end $$;
 
--- Finalized bills are locked: only reopening, the name and the color can change until reopened
-create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  perform bill_check_host(p_bill, p_key);
-  if not bill_is_open(p_bill)
-     and exists (select 1 from jsonb_object_keys(p_patch) k where k not in ('status', 'title', 'accent')) then
-    raise exception 'Reopen the bill to make changes';
-  end if;
-  update bill_bills set
-    title      = case when p_patch ? 'title' then left(coalesce(p_patch->>'title', ''), 60) else title end,
-    tax_type   = coalesce(p_patch->>'tax_type', tax_type),
-    tax_value  = coalesce((p_patch->>'tax_value')::numeric, tax_value),
-    tip_type   = coalesce(p_patch->>'tip_type', tip_type),
-    tip_value  = coalesce((p_patch->>'tip_value')::numeric, tip_value),
-    fee_type   = coalesce(p_patch->>'fee_type', fee_type),
-    fee_value  = coalesce((p_patch->>'fee_value')::numeric, fee_value),
-    disc_type  = coalesce(p_patch->>'disc_type', disc_type),
-    disc_value = coalesce((p_patch->>'disc_value')::numeric, disc_value),
-    accent     = coalesce(p_patch->>'accent', accent),
-    rounding   = coalesce(p_patch->>'rounding', rounding),
-    status     = coalesce(p_patch->>'status', status)
-  where id = p_bill;
-end $$;
-
-create or replace function public.bill_add_items(p_bill text, p_key text, p_items jsonb) returns void
-language plpgsql security definer set search_path = public as $$
-begin
-  perform bill_check_host(p_bill, p_key);
-  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
-  insert into bill_items (id, bill_id, name, price, position, split_all, shared)
-  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0),
-         coalesce((e->>'split_all')::boolean, false), false
-  from jsonb_array_elements(p_items) e
-  on conflict (id) do update
-    set name = excluded.name, price = excluded.price, position = excluded.position, split_all = excluded.split_all
-    where bill_items.bill_id = p_bill;
-end $$;
-
 create or replace function public.bill_delete_item(p_bill text, p_key text, p_item uuid) returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -510,11 +471,128 @@ grant execute on function
   public.bill_delete_items(text, text, uuid[])
 to anon, authenticated;
 
+-- ---------- Added in v6: several receipts per bill, each with its own payer ----------
+-- The bill's own tax/tip/fees and payer_id describe the first receipt; extra receipts live here.
+alter table public.bill_bills add column if not exists payer_id uuid references public.bill_people(id) on delete set null;
+alter table public.bill_bills add column if not exists receipt_name text not null default '';
+
+create table if not exists public.bill_receipts (
+  id          uuid primary key,
+  bill_id     text not null references public.bill_bills(id) on delete cascade,
+  name        text not null default '',
+  position    int not null default 0,
+  payer_id    uuid references public.bill_people(id) on delete set null,
+  tax_type    text not null default 'dollar'  check (tax_type in ('dollar','percent')),
+  tax_value   numeric(10,2) not null default 0,
+  tip_type    text not null default 'percent' check (tip_type in ('dollar','percent')),
+  tip_value   numeric(10,2) not null default 0,
+  fee_type    text not null default 'dollar'  check (fee_type in ('dollar','percent')),
+  fee_value   numeric(10,2) not null default 0,
+  disc_type   text not null default 'dollar'  check (disc_type in ('dollar','percent')),
+  disc_value  numeric(10,2) not null default 0,
+  created_at  timestamptz not null default now()
+);
+create index if not exists bill_receipts_bill_idx on public.bill_receipts(bill_id);
+alter table public.bill_items add column if not exists receipt_id uuid references public.bill_receipts(id) on delete cascade;
+
+alter table public.bill_receipts enable row level security;
+drop policy if exists bill_receipts_read on public.bill_receipts;
+create policy bill_receipts_read on public.bill_receipts for select to anon, authenticated using (true);
+revoke insert, update, delete on public.bill_receipts from anon, authenticated;
+grant select on public.bill_receipts to anon, authenticated;
+
+drop trigger if exists bill_touch_receipts on public.bill_receipts;
+create trigger bill_touch_receipts after insert or update or delete on public.bill_receipts for each row execute function public.bill_touch();
+
+-- Finalized bills are locked: only reopening, the name and the color can change until reopened
+create or replace function public.bill_update(p_bill text, p_key text, p_patch jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare new_payer uuid;
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill)
+     and exists (select 1 from jsonb_object_keys(p_patch) k where k not in ('status', 'title', 'accent', 'receipt_name')) then
+    raise exception 'Reopen the bill to make changes';
+  end if;
+  if p_patch ? 'payer_id' then
+    new_payer := nullif(p_patch->>'payer_id', '')::uuid;
+    if new_payer is not null and not exists (select 1 from bill_people where id = new_payer and bill_id = p_bill) then
+      raise exception 'Payer is not on this bill';
+    end if;
+  end if;
+  update bill_bills set
+    title      = case when p_patch ? 'title' then left(coalesce(p_patch->>'title', ''), 60) else title end,
+    tax_type   = coalesce(p_patch->>'tax_type', tax_type),
+    tax_value  = coalesce((p_patch->>'tax_value')::numeric, tax_value),
+    tip_type   = coalesce(p_patch->>'tip_type', tip_type),
+    tip_value  = coalesce((p_patch->>'tip_value')::numeric, tip_value),
+    fee_type   = coalesce(p_patch->>'fee_type', fee_type),
+    fee_value  = coalesce((p_patch->>'fee_value')::numeric, fee_value),
+    disc_type  = coalesce(p_patch->>'disc_type', disc_type),
+    disc_value = coalesce((p_patch->>'disc_value')::numeric, disc_value),
+    accent     = coalesce(p_patch->>'accent', accent),
+    rounding   = coalesce(p_patch->>'rounding', rounding),
+    status     = coalesce(p_patch->>'status', status),
+    receipt_name = case when p_patch ? 'receipt_name' then left(coalesce(p_patch->>'receipt_name', ''), 60) else receipt_name end,
+    payer_id   = case when p_patch ? 'payer_id' then new_payer else payer_id end
+  where id = p_bill;
+end $$;
+
+create or replace function public.bill_add_items(p_bill text, p_key text, p_items jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  insert into bill_items (id, bill_id, name, price, position, split_all, shared, receipt_id)
+  select (e->>'id')::uuid, p_bill, left(e->>'name', 80), (e->>'price')::numeric, coalesce((e->>'position')::int, 0),
+         coalesce((e->>'split_all')::boolean, false), false, r.id
+  from jsonb_array_elements(p_items) e
+  left join bill_receipts r on r.id = nullif(e->>'receipt_id', '')::uuid and r.bill_id = p_bill
+  on conflict (id) do update
+    set name = excluded.name, price = excluded.price, position = excluded.position,
+        split_all = excluded.split_all, receipt_id = excluded.receipt_id
+    where bill_items.bill_id = p_bill;
+end $$;
+
+-- Adds or updates an extra receipt (name, payer, tax, tip, fees, discount)
+create or replace function public.bill_save_receipt(p_bill text, p_key text, p_r jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare pay uuid := nullif(p_r->>'payer_id', '')::uuid;
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  if pay is not null and not exists (select 1 from bill_people where id = pay and bill_id = p_bill) then
+    raise exception 'Payer is not on this bill';
+  end if;
+  insert into bill_receipts (id, bill_id, name, position, payer_id, tax_type, tax_value, tip_type, tip_value, fee_type, fee_value, disc_type, disc_value)
+  values ((p_r->>'id')::uuid, p_bill, left(coalesce(p_r->>'name', ''), 60), coalesce((p_r->>'position')::int, 0), pay,
+          coalesce(p_r->>'tax_type', 'dollar'), coalesce((p_r->>'tax_value')::numeric, 0),
+          coalesce(p_r->>'tip_type', 'percent'), coalesce((p_r->>'tip_value')::numeric, 0),
+          coalesce(p_r->>'fee_type', 'dollar'), coalesce((p_r->>'fee_value')::numeric, 0),
+          coalesce(p_r->>'disc_type', 'dollar'), coalesce((p_r->>'disc_value')::numeric, 0))
+  on conflict (id) do update set
+    name = excluded.name, position = excluded.position, payer_id = excluded.payer_id,
+    tax_type = excluded.tax_type, tax_value = excluded.tax_value, tip_type = excluded.tip_type, tip_value = excluded.tip_value,
+    fee_type = excluded.fee_type, fee_value = excluded.fee_value, disc_type = excluded.disc_type, disc_value = excluded.disc_value
+  where bill_receipts.bill_id = p_bill;
+end $$;
+
+-- Removes an extra receipt and its items
+create or replace function public.bill_delete_receipt(p_bill text, p_key text, p_id uuid) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  perform bill_check_host(p_bill, p_key);
+  if not bill_is_open(p_bill) then raise exception 'Reopen the bill to make changes'; end if;
+  delete from bill_receipts where id = p_id and bill_id = p_bill;
+end $$;
+
+grant execute on function public.bill_save_receipt(text, text, jsonb), public.bill_delete_receipt(text, text, uuid) to anon, authenticated;
+
 -- ---------- Live updates ----------
 do $$
 declare t text;
 begin
-  foreach t in array array['bill_bills','bill_items','bill_people','bill_claims','bill_settings'] loop
+  foreach t in array array['bill_bills','bill_items','bill_people','bill_claims','bill_settings','bill_receipts'] loop
     begin
       execute format('alter publication supabase_realtime add table public.%I', t);
     exception when duplicate_object then null;

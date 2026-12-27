@@ -43,7 +43,7 @@ const store = {
 };
 
 // Server data
-const S = { settings: null, hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
+const S = { receipts: [], settings: null, hostBills: null, billId: null, hostKey: null, meId: null, bill: null, items: [], people: [], claims: [], error: null };
 // Screen-only state
 const ui = {
   tab: 'items', activePerson: null, openPerson: null, openOnly: false,
@@ -53,6 +53,7 @@ const ui = {
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
   expanded: new Set(), renaming: null, renameText: '', focusTitle: false,
   view: 'home', dupOf: null, merging: false, hideCheck: false,
+  drafts: {}, importTarget: 'new',
 };
 const pendingBillDeletes = new Set();
 
@@ -143,6 +144,8 @@ const ICON = {
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   gear: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
   pencil: '<path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+  wallet: '<path d="M19 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h14a2 2 0 0 1 2 2v3"/><path d="M3 5v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-3"/><path d="M21 12h-4a2 2 0 0 0 0 4h4z"/>',
+  chevdown: '<path d="m6 9 6 6 6-6"/>',
   eraser: '<path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7M5 11l9 9"/>',
 };
 const ic = (n, cls = '') => `<svg class="ic ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[n]}</svg>`;
@@ -236,15 +239,40 @@ function saveRecent(list) { store.set('bs_recent', JSON.stringify(list.slice(0, 
 function addRecent(id, title) { saveRecent([{ id, title, at: Date.now() }, ...getRecent().filter((r) => r.id !== id)]); }
 function renameRecent(id, title) { saveRecent(getRecent().map((r) => (r.id === id ? { ...r, title } : r))); }
 
+/* ---------- receipts ---------- */
+// The bill itself is the first receipt (its tax/tip/fees/payer); extra receipts are in S.receipts.
+const MAIN = 'main';
+const hostPid = () => S.people.find((p) => p.is_host)?.id || null;
+function receipts() {
+  const b = S.bill || {};
+  const main = {
+    id: MAIN, main: true, name: b.receipt_name || '', payer_id: b.payer_id || null, position: -1,
+    tax_type: b.tax_type, tax_value: b.tax_value, tip_type: b.tip_type, tip_value: b.tip_value,
+    fee_type: b.fee_type, fee_value: b.fee_value, disc_type: b.disc_type, disc_value: b.disc_value,
+  };
+  return [main, ...S.receipts.slice().sort((x, y) => x.position - y.position || String(x.created_at).localeCompare(String(y.created_at)))];
+}
+const recById = (rid) => receipts().find((r) => r.id === rid) || receipts()[0];
+const receiptOf = (it) => (it.receipt_id && S.receipts.some((r) => r.id === it.receipt_id) ? it.receipt_id : MAIN);
+const multiReceipt = () => S.receipts.length > 0;
+function receiptLabel(r) {
+  const i = receipts().findIndex((x) => x.id === r.id);
+  return (r.name || '').trim() || (multiReceipt() ? `Receipt ${i + 1}` : 'Receipt');
+}
+const payerOf = (r) => (r.payer_id && personOf(r.payer_id) ? r.payer_id : hostPid());
+
 /* ---------- grouping ---------- */
 const itemById = (id) => S.items.find((i) => i.id === id);
 
 // Same name + same price = one group with a quantity. Each unit is still its own row in the database.
 function groups() {
   const m = new Map();
-  for (const it of S.items) {
-    const key = it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2);
-    if (!m.has(key)) m.set(key, { key, name: it.name.trim(), price: num(it.price), units: [] });
+  const order = new Map(receipts().map((r, i) => [r.id, i]));
+  const items = S.items.slice().sort((x, y) => (order.get(receiptOf(x)) - order.get(receiptOf(y))) || (x.position - y.position));
+  for (const it of items) {
+    const rid = receiptOf(it);
+    const key = (rid === MAIN ? '' : rid + '|') + it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2);
+    if (!m.has(key)) m.set(key, { key, rid, name: it.name.trim(), price: num(it.price), units: [] });
     m.get(key).units.push(it);
   }
   return [...m.values()].map((g) => ({ ...g, credit: g.price < 0, splitAll: g.price < 0 || g.units.every((u) => u.split_all) }));
@@ -280,63 +308,83 @@ function shareLabel(n) {
 /* ---------- money math ---------- */
 function calc() {
   const b = S.bill || {};
-  const subtotal = S.items.reduce((s, i) => s + num(i.price), 0);
-  // Coupons / negative lines act like a discount: taken off everyone in proportion to what they ordered
-  const credits = -S.items.filter(isCredit).reduce((s, i) => s + num(i.price), 0);
-  const positive = subtotal + credits;
-  const part = (type, v) => (type === 'percent' ? (subtotal * num(v)) / 100 : num(v));
-  const tax = part(b.tax_type, b.tax_value);
-  const tip = part(b.tip_type, b.tip_value);
-  const fee = part(b.fee_type, b.fee_value);
-  const disc = part(b.disc_type, b.disc_value) + credits;
-
   const byItem = {};
   for (const it of S.items) byItem[it.id] = claimersOf(it.id);
-
   const persons = {};
-  for (const p of S.people) persons[p.id] = { person: p, lines: [], sub: 0, tax: 0, tip: 0, fee: 0, disc: 0, total: 0 };
+  for (const p of S.people) persons[p.id] = { person: p, lines: [], sub: 0, tax: 0, tip: 0, fee: 0, disc: 0, total: 0, paid: 0, paidFor: [], net: 0 };
 
   const unassigned = [];
-  for (const it of S.items) {
-    if (isCredit(it)) continue; // handled with the discount
-    const ids = byItem[it.id];
-    if (!ids.length) { unassigned.push(it); continue; }
-    const share = num(it.price) / ids.length;
-    for (const id of ids) {
-      persons[id].lines.push({ item: it, amount: share, split: ids.length });
-      persons[id].sub += share;
+  const perReceipt = [];
+  const g = { subtotal: 0, tax: 0, tip: 0, fee: 0, disc: 0, credits: 0, total: 0 };
+  for (const rec of receipts()) {
+    const items = S.items.filter((it) => receiptOf(it) === rec.id);
+    const subtotal = items.reduce((s, i) => s + num(i.price), 0);
+    // Coupons / negative lines act like a discount: taken off everyone in proportion to what they ordered
+    const credits = -items.filter(isCredit).reduce((s, i) => s + num(i.price), 0);
+    const positive = subtotal + credits;
+    const part = (type, v) => (type === 'percent' ? (subtotal * num(v)) / 100 : num(v));
+    const tax = part(rec.tax_type, rec.tax_value);
+    const tip = part(rec.tip_type, rec.tip_value);
+    const fee = part(rec.fee_type, rec.fee_value);
+    const disc = part(rec.disc_type, rec.disc_value) + credits;
+    const total = positive + tax + tip + fee - disc;
+
+    const subs = {};
+    let missing = false;
+    for (const it of items) {
+      if (isCredit(it)) continue;
+      const ids = byItem[it.id];
+      if (!ids.length) { unassigned.push(it); missing = true; continue; }
+      const share = num(it.price) / ids.length;
+      for (const id of ids) {
+        subs[id] = (subs[id] || 0) + share;
+        persons[id].lines.push({ item: it, amount: share, split: ids.length, rid: rec.id });
+      }
     }
+    // Each person's part of this receipt; leftover pennies go to the largest remainders
+    const ids = Object.keys(subs).filter((id) => subs[id] > 0);
+    const exact = ids.map((id) => { const f = positive ? subs[id] / positive : 0; return { id, f, e: subs[id] + (tax + tip + fee - disc) * f }; });
+    const cents = exact.map((x) => Math.round(x.e * 100));
+    if (!missing && b.rounding !== 'person' && exact.length) {
+      for (let k = 0; k < exact.length; k++) cents[k] = Math.floor(exact[k].e * 100 + 1e-6);
+      let left = Math.round(total * 100) - cents.reduce((s, c) => s + c, 0);
+      const ord = exact.map((x, k) => [x.e * 100 - cents[k], k]).sort((p, q) => q[0] - p[0]);
+      for (let k = 0; left > 0 && ord.length; k = (k + 1) % ord.length, left--) cents[ord[k][1]]++;
+    }
+    exact.forEach((x, k) => {
+      const r = persons[x.id];
+      r.sub += subs[x.id]; r.tax += tax * x.f; r.fee += fee * x.f; r.disc += disc * x.f;
+      const t = cents[k] / 100;
+      r.tip += t - (subs[x.id] + (tax + fee - disc) * x.f); // pennies land in the tip line
+      r.total = round2(r.total + t);
+    });
+    const payer = payerOf(rec);
+    if (payer && persons[payer] && total > 0) { persons[payer].paid = round2(persons[payer].paid + total); persons[payer].paidFor.push({ rid: rec.id, amount: total }); }
+    perReceipt.push({ rec, items, subtotal: positive, tax, tip, fee, disc, credits, total, payer });
+    g.subtotal += positive; g.tax += tax; g.tip += tip; g.fee += fee; g.disc += disc; g.credits += credits; g.total += total;
   }
 
-  for (const r of Object.values(persons)) {
-    const f = positive ? r.sub / positive : 0;
-    r.tax = tax * f; r.tip = tip * f; r.fee = fee * f; r.disc = disc * f;
-    let t = round2(r.sub + r.tax + r.tip + r.fee - r.disc);
-    if (b.rounding === 'person' && r.sub > 0) {
-      const up = Math.ceil(t - 0.0001);
-      r.tip += up - t;
-      t = up;
+  if (b.rounding === 'person') {
+    for (const r of Object.values(persons)) {
+      if (r.sub <= 0) continue;
+      const up = Math.ceil(r.total - 0.0001);
+      r.tip += up - r.total; r.total = up;
     }
-    r.total = t;
   }
-
-  // Exact pennies: when everything is assigned, hand leftover cents to the largest remainders
-  // so everyone's shares add up to the bill exactly.
-  const list = Object.values(persons).filter((r) => r.sub > 0);
-  if (!unassigned.length && b.rounding !== 'person' && list.length) {
-    const exact = list.map((r) => r.sub + r.tax + r.tip + r.fee - r.disc);
-    const cents = exact.map((e) => Math.floor(e * 100 + 1e-6));
-    let left = Math.round((positive + tax + tip + fee - disc) * 100) - cents.reduce((s, c) => s + c, 0);
-    const order = exact.map((e, i) => [e * 100 - cents[i], i]).sort((x, y) => y[0] - x[0]);
-    for (let k = 0; left > 0 && order.length; k = (k + 1) % order.length, left--) cents[order[k][1]]++;
-    list.forEach((r, i) => { const t = cents[i] / 100; r.tip += t - round2(r.sub + r.tax + r.tip + r.fee - r.disc); r.total = t; });
-  }
-  const collected = Object.values(persons).reduce((s, r) => s + r.total, 0);
-  const owing = Object.values(persons).filter((r) => !r.person.is_host && r.total > 0);
+  // Settle through the host: friends who owe pay the host; the host pays back anyone who paid more than their share
+  const host = hostPid();
+  for (const r of Object.values(persons)) r.net = round2(r.total - r.paid);
+  const others = Object.values(persons).filter((r) => r.person.id !== host);
+  const owing = others.filter((r) => r.net > 0.004);
+  const owed = others.filter((r) => r.net < -0.004);
   const unpaid = owing.filter((r) => !r.person.paid);
+  const collected = Object.values(persons).reduce((s, r) => s + r.total, 0);
   return {
-    subtotal: positive, tax, tip, fee, disc, credits, total: positive + tax + tip + fee - disc, collected, byItem, persons, unassigned,
-    owing, unpaid, stillOwed: unpaid.reduce((s, r) => s + r.total, 0),
+    ...g, collected, byItem, persons, unassigned, receipts: perReceipt,
+    owing, owed, unpaid, unsent: owed.filter((r) => !r.person.paid),
+    stillOwed: unpaid.reduce((s, r) => s + r.net, 0),
+    youOwe: owed.filter((r) => !r.person.paid).reduce((s, r) => s - r.net, 0),
+    multiPayer: perReceipt.some((x) => x.total > 0 && x.payer !== host),
   };
 }
 
@@ -344,8 +392,8 @@ function calc() {
 function personLines(r) {
   const agg = new Map();
   for (const l of r.lines) {
-    const k = `${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}`;
-    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, count: 0, amount: 0 };
+    const k = `${l.rid}|${l.item.name.trim().toLowerCase()}|${num(l.item.price).toFixed(2)}|${l.split}`;
+    const a = agg.get(k) || { name: l.item.name.trim(), split: l.split, count: 0, amount: 0, rid: l.rid };
     a.count++; a.amount += l.amount;
     agg.set(k, a);
   }
@@ -414,16 +462,17 @@ let lastLoadSig = '';
 async function load() {
   const id = S.billId;
   if (!id || !sb) return;
-  const [b, i, p, c] = await Promise.all([
+  const [b, i, p, c, rc] = await Promise.all([
     sb.from('bill_bills').select('*').eq('id', id).maybeSingle(),
     sb.from('bill_items').select('*').eq('bill_id', id).order('position').order('id'),
     sb.from('bill_people').select('*').eq('bill_id', id).order('created_at'),
     sb.from('bill_claims').select('*').eq('bill_id', id),
+    sb.from('bill_receipts').select('*').eq('bill_id', id).order('position'),
   ]);
   if (id !== S.billId) return; // navigated away meanwhile
   const err = b.error || i.error || p.error || c.error;
   if (err) throw err;
-  const sig = JSON.stringify([b.data, i.data, p.data, c.data]);
+  const sig = JSON.stringify([b.data, i.data, p.data, c.data, rc.data]);
   if (sig === lastLoadSig && S.bill) return; // nothing changed: leave the screen (and the keyboard) alone
   lastLoadSig = sig;
   if (!b.data) { S.error = 'notfound'; S.bill = null; render(); return; }
@@ -432,6 +481,7 @@ async function load() {
   S.items = (i.data || []).map((x) => ({ ...x, price: num(x.price) }));
   S.people = (p.data || []).sort((x, y) => (y.is_host ? 1 : 0) - (x.is_host ? 1 : 0));
   S.claims = c.data || [];
+  S.receipts = rc.error ? [] : (rc.data || []).map((r) => ({ ...r, tax_value: num(r.tax_value), tip_value: num(r.tip_value), fee_value: num(r.fee_value), disc_value: num(r.disc_value) }));
   S.error = null;
   if (ui.activePerson && !personOf(ui.activePerson)) ui.activePerson = null;
   // Host in a new browser: recognize their own person on the bill
@@ -485,13 +535,14 @@ function subscribe() {
   if (!S.billId) return;
   const id = S.billId;
   channel = sb.channel('bill-' + id);
-  for (const table of ['bill_items', 'bill_people', 'bill_claims']) {
+  for (const table of ['bill_items', 'bill_people', 'bill_claims', 'bill_receipts']) {
     channel.on('postgres_changes', { event: 'INSERT', schema: 'public', table, filter: `bill_id=eq.${id}` }, refreshSoon);
     channel.on('postgres_changes', { event: 'UPDATE', schema: 'public', table, filter: `bill_id=eq.${id}` }, refreshSoon);
     channel.on('postgres_changes', { event: 'DELETE', schema: 'public', table }, (p) => {
       const o = p.old || {};
       const mine = table === 'bill_claims' ? S.items.some((x) => x.id === o.item_id) || S.people.some((x) => x.id === o.person_id)
-        : table === 'bill_people' ? S.people.some((x) => x.id === o.id) : S.items.some((x) => x.id === o.id);
+        : table === 'bill_people' ? S.people.some((x) => x.id === o.id)
+        : table === 'bill_receipts' ? S.receipts.some((x) => x.id === o.id) : S.items.some((x) => x.id === o.id);
       if (mine || !Object.keys(o).length) refreshSoon();
     });
   }
@@ -528,6 +579,18 @@ async function saveSettings(patch) {
   const { data, error } = await sb.rpc('bill_save_settings', { p_pin: pin, p_patch: patch });
   if (error) showErr(error);
   else if (data === 'wrong_pin') toast('Couldn’t save — PIN not accepted (too many tries?)');
+}
+// Saves tax/tip/fees/name/payer for a receipt: the first one lives on the bill itself
+async function recUpdate(rid, patch) {
+  if (!rid || rid === MAIN) {
+    if ('name' in patch) { patch = { ...patch, receipt_name: patch.name }; delete patch.name; }
+    return updateBill(patch);
+  }
+  const r = S.receipts.find((x) => x.id === rid);
+  if (!r) return false;
+  Object.assign(r, patch);
+  render();
+  return hostRpc('bill_save_receipt', { p_r: r });
 }
 async function updateBill(patch) {
   Object.assign(S.bill, patch);
@@ -711,17 +774,18 @@ const A = {
   blur(d, el) { el.blur(); },
 
   // Items
-  async addItem() {
+  async addItem(d) {
     if (!editable()) return;
-    const name = ui.draftName.trim();
-    const price = parseFloat(ui.draftPrice);
+    const rid = d?.rid || MAIN;
+    const name = (ui.drafts['n:' + rid] || '').trim();
+    const price = parseFloat(ui.drafts['p:' + rid]);
     if (!name || !Number.isFinite(price)) { toast('Add a name and a price'); return; }
-    const it = { id: uuid(), name, price: round2(price), position: S.items.length, split_all: false, shared: false };
+    const it = { id: uuid(), name, price: round2(price), position: S.items.length, split_all: false, shared: false, receipt_id: rid === MAIN ? null : rid };
     S.items.push(it);
-    ui.draftName = ''; ui.draftPrice = '';
-    ui.appear = [it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2)];
+    ui.drafts['n:' + rid] = ''; ui.drafts['p:' + rid] = '';
+    ui.appear = [(rid === MAIN ? '' : rid + '|') + it.name.trim().toLowerCase() + '|' + num(it.price).toFixed(2)];
     render();
-    document.getElementById('draftName')?.focus();
+    document.getElementById('draftName-' + rid)?.focus();
     await hostRpc('bill_add_items', { p_items: [it] });
   },
   editItem(d) {
@@ -754,7 +818,7 @@ const A = {
     for (const u of units) { u.name = name; u.price = round2(price); }
     const added = [];
     let pos = S.items.length;
-    while (units.length + added.length < qty) added.push({ id: uuid(), name, price: round2(price), position: pos++, split_all: g.splitAll, shared: g.shared });
+    while (units.length + added.length < qty) added.push({ id: uuid(), name, price: round2(price), position: pos++, split_all: g.splitAll, shared: false, receipt_id: g.rid === MAIN ? null : g.rid });
     const del = new Set(toDelete.map((u) => u.id));
     S.items = S.items.filter((i) => !del.has(i.id)).concat(added);
     S.claims = S.claims.filter((c) => !del.has(c.item_id));
@@ -815,6 +879,34 @@ const A = {
     const t = document.getElementById('titleEdit');
     if (t) { t.focus(); t.select(); }
   },
+  setTarget(d) { ui.importTarget = d.rid; render(); },
+  async addReceipt() {
+    if (!editable()) return;
+    const rec = newReceiptObj();
+    S.receipts.push(rec);
+    render();
+    const el = document.querySelector(`[data-receipt="${rec.id}"]`);
+    el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => el?.querySelector('.receipt-name')?.focus({ preventScroll: true }), 350);
+    await hostRpc('bill_save_receipt', { p_r: rec });
+  },
+  async deleteReceipt(d) {
+    if (!editable()) return;
+    const rec = S.receipts.find((r) => r.id === d.rid);
+    if (!rec) return;
+    const units = S.items.filter((i) => i.receipt_id === rec.id).map((u) => ({ ...u }));
+    const ids = new Set(units.map((u) => u.id));
+    const claims = S.claims.filter((c) => ids.has(c.item_id));
+    S.receipts = S.receipts.filter((r) => r.id !== rec.id);
+    S.items = S.items.filter((i) => !ids.has(i.id));
+    S.claims = S.claims.filter((c) => !ids.has(c.item_id));
+    render();
+    if (!(await hostRpc('bill_delete_receipt', { p_id: rec.id }))) return;
+    offerUndo(`Removed ${receiptLabel(rec) || 'receipt'}`, async () => {
+      S.receipts.push(rec); render();
+      if (await hostRpc('bill_save_receipt', { p_r: rec })) await restoreItems(units, claims);
+    });
+  },
   hideCheck() { ui.hideCheck = true; render(); },
   toggleTheme() {
     store.set('bs_theme', isDark() ? 'light' : 'dark');
@@ -843,9 +935,18 @@ const A = {
     if (!editable()) return;
     let r;
     try { r = parseReceipt(ui.importText); } catch { ui.importOpen = true; render(); toast("Couldn't find any items — copy ChatGPT's whole reply"); return; }
+    // Into the first receipt on a new bill; otherwise into the chosen receipt or a new one
+    let rid = !S.items.length ? MAIN : (ui.importTarget || 'new');
+    if (rid === 'new') {
+      const rec = newReceiptObj();
+      S.receipts.push(rec);
+      if (!(await hostRpc('bill_save_receipt', { p_r: rec }))) { S.receipts = S.receipts.filter((x) => x.id !== rec.id); render(); return; }
+      rid = rec.id;
+    }
     const start = S.items.length;
-    const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k, split_all: false, shared: false }));
+    const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k, split_all: false, shared: false, receipt_id: rid === MAIN ? null : rid }));
     S.items.push(...its);
+    ui.importTarget = 'new';
     ui.importText = ''; ui.importOpen = false; ui.manualPaste = false;
     ui.appear = groups().map((g) => g.key);
     render();
@@ -856,13 +957,13 @@ const A = {
     if (r.tip > 0) Object.assign(patch, { tip_type: 'dollar', tip_value: r.tip });
     if (r.fees > 0) Object.assign(patch, { fee_type: 'dollar', fee_value: r.fees });
     if (r.discount > 0) Object.assign(patch, { disc_type: 'dollar', disc_value: r.discount });
-    if (r.subtotal > 0 || r.total > 0) { store.set('bs_check_' + S.billId, JSON.stringify({ subtotal: r.subtotal, total: r.total, tip: r.tip })); ui.hideCheck = false; }
-    if (Object.keys(patch).length) await updateBill(patch);
+    if (r.subtotal > 0 || r.total > 0) { store.set(checkKey(rid), JSON.stringify({ subtotal: r.subtotal, total: r.total, tip: r.tip })); ui.hideCheck = false; }
+    if (Object.keys(patch).length) await recUpdate(rid, patch);
   },
 
   // Tax, tip, fees
-  setOpt(d) { if (!editable()) return; updateBill({ [d.key]: d.val }); },
-  setTip(d) { if (!editable()) return; updateBill({ tip_type: 'percent', tip_value: num(d.pct) }); },
+  setOpt(d) { if (!editable()) return; recUpdate(d.rid, { [d.key]: d.val }); },
+  setTip(d) { if (!editable()) return; recUpdate(d.rid, { tip_type: 'percent', tip_value: num(d.pct) }); },
   toggleRounding() { if (!editable()) return; updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
 
   // People and claims
@@ -972,12 +1073,16 @@ const A = {
   sharePerson(d) {
     const r = calc().persons[d.id];
     if (!r) return;
+    if (r.net < -0.004) {
+      share({ text: `${r.person.name}, you paid more than your share of ${billTitle()} — I owe you ${money(-r.net)}. Sending it now.\nDetails: ${guestLink()}` });
+      return;
+    }
     const lines = personLines(r).map((a) => `• ${lineLabel(a)}${a.split > 1 ? ` (split ${a.split} ways)` : ''}: ${money(a.amount)}`).join('\n');
     const extras = [`Tax ${money(r.tax)}`, `Tip ${money(r.tip)}`];
     if (r.fee) extras.push(`Fees ${money(r.fee)}`);
     if (r.disc) extras.push(`Discount -${money(r.disc)}`);
     const text = [
-      `${r.person.name}, your share of ${billTitle()} is ${money(r.total)}`,
+      `${r.person.name}, you owe ${money(r.net)} for ${billTitle()}`,
       lines,
       extras.join(' · '),
       '',
@@ -991,7 +1096,8 @@ const A = {
     const first = c.unpaid.length === c.owing.length;
     const text = [
       first ? `Totals are in for ${billTitle()}:` : `Quick reminder for ${billTitle()}:`,
-      ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}`),
+      ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.net)}`),
+      ...c.unsent.map((r) => `• I owe ${r.person.name} ${money(-r.net)} (sending)`),
       '',
       `Pay here (Venmo or Zelle): ${guestLink()}`,
     ].join('\n');
@@ -1050,6 +1156,9 @@ const A = {
       if (error) { showErr(error); return; }
     }
     S.claims = S.claims.filter((c) => c.person_id !== from.id).concat(moves);
+    // If the duplicate paid a receipt, the person they merge into did
+    if (S.bill.payer_id === from.id) await updateBill({ payer_id: to.id });
+    for (const r of S.receipts.filter((x) => x.payer_id === from.id)) await recUpdate(r.id, { payer_id: to.id });
     S.people = S.people.filter((p) => p.id !== from.id);
     ui.activePerson = to.id;
     render();
@@ -1063,7 +1172,7 @@ const A = {
   async payVenmo() {
     const me = personOf(S.meId);
     if (!me) return;
-    const amt = calc().persons[me.id]?.total || 0;
+    const amt = Math.max(0, calc().persons[me.id]?.net || 0);
     const web = venmoLink(amt, payNote());
     if (!isPhone()) { window.open(web, '_blank', 'noopener'); navigator.clipboard?.writeText(amt.toFixed(2)).catch(() => {}); return; }
     // Backup: put the amount on the clipboard so it can be pasted into Venmo
@@ -1221,16 +1330,16 @@ function itemRow(g) {
   </div>`;
 }
 
-function opt(key, val, label) {
-  return `<button class="${S.bill[key] === val ? 'on' : ''}" data-action="setOpt" data-key="${key}" data-val="${val}">${label}</button>`;
+function opt(key, val, label, rid = MAIN) {
+  return `<button class="${recById(rid)[key] === val ? 'on' : ''}" data-action="setOpt" data-key="${key}" data-val="${val}" data-rid="${rid}">${label}</button>`;
 }
-function moneyField(id, label, typeKey, valueKey, amount, hint = '', extra = '') {
-  const b = S.bill;
+function moneyField(id, label, typeKey, valueKey, amount, hint = '', extra = '', rid = MAIN) {
+  const b = recById(rid);
   return `<div class="field">
     <label class="lbl" for="${id}">${label}</label>
     <div class="inline">
-      <div class="toggle">${opt(typeKey, 'dollar', '$')}${opt(typeKey, 'percent', '%')}</div>
-      <input id="${id}" class="inp" data-setting="${valueKey}" data-enter="blur" type="number" step="0.01" inputmode="decimal" placeholder="0" value="${num(b[valueKey]) || ''}">
+      <div class="toggle">${opt(typeKey, 'dollar', '$', rid)}${opt(typeKey, 'percent', '%', rid)}</div>
+      <input id="${id}" class="inp" data-setting="${valueKey}" data-rid="${rid}" data-enter="blur" type="number" step="0.01" inputmode="decimal" placeholder="0" value="${num(b[valueKey]) || ''}">
       <span class="muted calc">${money(amount)}</span>
     </div>
     ${hint ? `<p class="muted small field-hint">${hint}</p>` : ''}${extra}
@@ -1238,9 +1347,9 @@ function moneyField(id, label, typeKey, valueKey, amount, hint = '', extra = '')
 }
 
 // Compares what's entered against the receipt's own printed subtotal/total
-function receiptCheck(c) {
+function receiptCheck(c, rid = MAIN) {
   let rc = null;
-  try { rc = JSON.parse(store.get('bs_check_' + S.billId) || 'null'); } catch { rc = null; }
+  try { rc = JSON.parse(store.get(checkKey(rid)) || 'null'); } catch { rc = null; }
   if (!rc || ui.hideCheck) return '';
   const issues = [];
   if (rc.subtotal > 0 && Math.abs(c.subtotal - rc.subtotal) > 0.009) {
@@ -1258,15 +1367,67 @@ function receiptCheck(c) {
   return `<div class="alert check-warn"><div><b>Double-check the receipt.</b> ${issues.join(' ')} A line may have been missed or misread — tap an item to fix it.</div><button class="icon-btn" data-action="hideCheck" aria-label="Hide">${ic('x')}</button></div>`;
 }
 
+const checkKey = (rid) => (rid === MAIN ? 'bs_check_' + S.billId : `bs_check_${S.billId}_${rid}`);
+function newReceiptObj() {
+  const pos = Math.max(0, ...S.receipts.map((r) => r.position)) + 1;
+  return { id: uuid(), bill_id: S.billId, name: '', position: pos, payer_id: null, tax_type: 'dollar', tax_value: 0, tip_type: 'percent', tip_value: 0, fee_type: 'dollar', fee_value: 0, disc_type: 'dollar', disc_value: 0, created_at: new Date().toISOString() };
+}
 const importShown = () => (ui.importOpen === null ? !S.items.length : ui.importOpen);
 
+function payerSelect(rec) {
+  const pid = payerOf(rec);
+  return `<label class="paidby">${ic('wallet')}<span>Paid by</span>
+    <select data-payer="${rec.id}" ${isOpen() ? '' : 'disabled'} aria-label="Who paid ${esc(receiptLabel(rec))}">
+      ${S.people.map((p) => `<option value="${p.id}" ${p.id === pid ? 'selected' : ''}>${esc(p.name)}${p.is_host ? ' (you)' : ''}</option>`).join('')}
+    </select>${ic('chevdown', 'sel-ic')}</label>`;
+}
+
+function receiptCard(rec, rc) {
+  const gs = groups().filter((g) => g.rid === rec.id);
+  const rid = rec.id;
+  const showMore = ui.moreOpen || rc.fee || (rc.disc - rc.credits) || (rec.main && S.bill.rounding === 'person');
+  return `<section class="card receipt-card" data-receipt="${rid}">
+    <div class="receipt-top">
+      ${multiReceipt()
+        ? `<input class="receipt-name" data-rname="${rid}" value="${esc(rec.name || '')}" placeholder="${esc(receiptLabel({ ...rec, name: '' }))}" maxlength="60" data-enter="blur" aria-label="Receipt name">`
+        : `<h2>Items${gs.length ? ` · ${rc.items.length}` : ''}</h2>`}
+      ${!rec.main && isOpen() ? `<button class="icon-btn" data-action="deleteReceipt" data-rid="${rid}" aria-label="Remove ${esc(receiptLabel(rec))}">${ic('trash')}</button>` : ''}
+    </div>
+    ${S.people.length ? payerSelect(rec) : ''}
+    ${receiptCheck(rc, rid)}
+    <div class="list">${gs.map(itemRow).join('') || `<div class="empty-state small">${ic('receipt')}<p>No items yet. Scan a receipt, or add them one by one.</p></div>`}</div>
+    ${isOpen() ? `<div class="add-row">
+      <input id="draftName-${rid}" class="inp" data-model="n:${rid}" data-rid="${rid}" data-enter="addItem" placeholder="Item" value="${esc(ui.drafts['n:' + rid] || '')}" maxlength="80">
+      <input id="draftPrice-${rid}" class="inp price" data-model="p:${rid}" data-rid="${rid}" data-enter="addItem" placeholder="0.00" type="number" step="0.01" inputmode="decimal" value="${esc(ui.drafts['p:' + rid] || '')}">
+      <button class="btn primary" data-action="addItem" data-rid="${rid}" aria-label="Add item">Add</button>
+    </div>` : ''}
+    <div class="receipt-sub">
+      <h3>Tax & tip</h3>
+      ${moneyField('tax_value-' + rid, 'Tax', 'tax_type', 'tax_value', rc.tax, '', '', rid)}
+      ${moneyField('tip_value-' + rid, 'Tip', 'tip_type', 'tip_value', rc.tip, '', `<div class="chips">${[15, 18, 20, 22].map((p) => `<button class="chip ${rec.tip_type === 'percent' && num(rec.tip_value) === p ? 'on' : ''}" data-action="setTip" data-pct="${p}" data-rid="${rid}">${p}%</button>`).join('')}</div>`, rid)}
+      ${showMore ? `
+      ${moneyField('fee_value-' + rid, 'Fees', 'fee_type', 'fee_value', rc.fee, 'Service charge, delivery or other fees', '', rid)}
+      ${moneyField('disc_value-' + rid, 'Discount', 'disc_type', 'disc_value', -(rc.disc - rc.credits), 'Coupons or promos — taken off everyone proportionally', '', rid)}
+      ${rec.main ? `<label class="switch-row">
+        <span>Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
+        <input type="checkbox" data-action="toggleRounding" ${S.bill.rounding === 'person' ? 'checked' : ''}>
+      </label>` : ''}` : `
+      <button class="btn ghost full small more-btn" data-action="toggleMore">${ic('plus')} Fees${rec.main ? ', discount & rounding' : ' & discount'}</button>`}
+    </div>
+    ${multiReceipt() ? `<div class="sum total receipt-total"><span>${esc(receiptLabel(rec))} total</span><span>${money(rc.total)}</span></div>` : ''}
+  </section>`;
+}
+
 function hostItems(c) {
-  const b = S.bill;
-  const gs = groups();
-  const scanCard = `  <section class="card ${S.items.length ? 'scan-small' : 'scan-hero'}">
+  const rs = receipts();
+  const scanCard = `<section class="card ${S.items.length ? 'scan-small' : 'scan-hero'}">
     <button class="card-head" data-action="toggleImport"><span>${ic('camera')} ${S.items.length ? 'Scan another receipt' : 'Scan the receipt'}</span>${ic(importShown() ? 'minus' : 'plus', 'chev')}</button>
     ${!S.items.length && importShown() ? '<p class="muted small scan-lead">Start here: ChatGPT reads the photo and fills in every item, the tax and the tip.</p>' : ''}
     ${importShown() ? `
+      ${S.items.length ? `<div class="target-row"><span class="muted small">Add to</span><div class="chips wrap">
+        <button class="chip ${ui.importTarget === 'new' ? 'on' : ''}" data-action="setTarget" data-rid="new">${ic('plus')} New receipt</button>
+        ${rs.map((r) => `<button class="chip ${ui.importTarget === r.id ? 'on' : ''}" data-action="setTarget" data-rid="${r.id}">${esc(receiptLabel(r))}</button>`).join('')}
+      </div></div>` : ''}
       <ol class="steps">
         <li><button class="btn small" data-action="copyPrompt">${ic('clipboard')} Copy prompt</button></li>
         <li>In ChatGPT, attach a photo of the receipt, paste the prompt and send. <a class="link" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a></li>
@@ -1278,35 +1439,13 @@ function hostItems(c) {
         <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
         <button class="btn full" data-action="importReceipt">Fill in items</button>` : ''}` : ''}
   </section>`;
-  const itemsCard = `  <section class="card">
-    <h2>Items${S.items.length ? ` · ${S.items.length}` : ''}</h2>
-    ${receiptCheck(c)}
-    <div class="list">${gs.map(itemRow).join('') || `<div class="empty-state">${ic('receipt')}<p>No items yet. Scan the receipt above, or add them one by one.</p></div>`}</div>
-    <div class="add-row">
-      <input id="draftName" class="inp" data-model="draftName" data-enter="addItem" placeholder="Item" value="${esc(ui.draftName)}" maxlength="80">
-      <input id="draftPrice" class="inp price" data-model="draftPrice" data-enter="addItem" placeholder="0.00" type="number" step="0.01" inputmode="decimal" value="${esc(ui.draftPrice)}">
-      <button class="btn primary" data-action="addItem" aria-label="Add item">Add</button>
-    </div>
-    <p class="hint">Tap an item to edit it or change the quantity.</p>
-    ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}
-  </section>`;
+  const cards = c.receipts.map((rc) => receiptCard(rc.rec, rc)).join('');
+  const tools = `${isOpen() ? `<button class="btn full add-receipt" data-action="addReceipt">${ic('plus')} Add another receipt</button>` : ''}
+    <p class="hint center">Tap an item to edit it, change the quantity, or split it with everyone.</p>
+    ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}`;
   return `${finalBanner()}
-  ${S.items.length ? itemsCard + scanCard : scanCard + itemsCard}
-
-  <section class="card">
-    <h2>Tax & tip</h2>
-    ${moneyField('tax_value', 'Tax', 'tax_type', 'tax_value', c.tax)}
-    ${moneyField('tip_value', 'Tip', 'tip_type', 'tip_value', c.tip, '', `<div class="chips">${[15, 18, 20, 22].map((p) => `<button class="chip ${b.tip_type === 'percent' && num(b.tip_value) === p ? 'on' : ''}" data-action="setTip" data-pct="${p}">${p}%</button>`).join('')}</div>`)}
-    ${ui.moreOpen || c.fee || c.disc || b.rounding === 'person' ? `
-    ${moneyField('fee_value', 'Fees', 'fee_type', 'fee_value', c.fee, 'Service charge, delivery or other fees')}
-    ${moneyField('disc_value', 'Discount', 'disc_type', 'disc_value', -(c.disc - c.credits), 'Coupons or promos — taken off everyone proportionally')}
-    <label class="switch-row">
-      <span>Round each person up to the dollar<br><span class="muted small">The extra goes to the tip</span></span>
-      <input type="checkbox" data-action="toggleRounding" ${b.rounding === 'person' ? 'checked' : ''}>
-    </label>
-    ${!c.fee && !c.disc && b.rounding !== 'person' ? '<button class="btn ghost full small" data-action="toggleMore">Fewer options</button>' : ''}` : `
-    <button class="btn ghost full small more-btn" data-action="toggleMore">${ic('plus')} Fees, discount & rounding</button>`}
-  </section>`;
+  ${S.items.length ? cards + scanCard : scanCard + cards}
+  ${tools}`;
 }
 
 function accentCard() {
@@ -1326,6 +1465,21 @@ function accentCard() {
     </div>
     <div class="accent-preview"><button class="btn primary small" tabindex="-1">Button</button><span class="chip on">Selected</span><span class="check-demo">${ic('check')}</span></div>
   </section>`;
+}
+
+// Inserts "Drinks · paid by Mike" headings between receipts (only when there's more than one)
+function withHeads(gs, row) {
+  if (!multiReceipt()) return gs.map(row).join('');
+  let last = null;
+  return gs.map((g, i) => {
+    let h = '';
+    if (g.rid !== last) {
+      last = g.rid;
+      const rec = recById(g.rid);
+      h = `<div class="rcpt-head"><span>${esc(receiptLabel(rec))}</span><span class="muted small">paid by ${esc(nameOf(payerOf(rec)))}</span></div>`;
+    }
+    return h + row(g, i);
+  }).join('');
 }
 
 function claimRow(g, pid, { host = false, coach = false } = {}) {
@@ -1402,7 +1556,7 @@ function hostSplit(c) {
     <div class="list">${(() => {
       const activeHasPicks = active && S.claims.some((x) => x.person_id === active);
       const coachIdx = active && !activeHasPicks && isOpen() ? gs.findIndex((g) => !g.splitAll) : -1;
-      return gs.map((g, i) => claimRow(g, active, { host: true, coach: i === coachIdx })).join('') || (total
+      return withHeads(gs, (g, i) => claimRow(g, active, { host: true, coach: i === coachIdx })) || (total
         ? `<div class="empty-state small">${ic('check')}<p>Everything is picked.</p></div>`
         : `<div class="empty-state small">${ic('receipt')}<p>No items yet.</p><button class="btn small primary" data-action="goItems">Add items</button></div>`);
     })()}</div>
@@ -1410,10 +1564,19 @@ function hostSplit(c) {
 }
 
 function breakdown(r) {
+  const lines = personLines(r);
+  let last = null;
+  const rows = lines.map((a) => {
+    let h = '';
+    if (multiReceipt() && a.rid !== last) { last = a.rid; h = `<div class="bd-head">${esc(receiptLabel(recById(a.rid)))}</div>`; }
+    return h + `<div class="sum"><span>${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`;
+  }).join('');
+  const paidRows = r.paidFor.map((p) => `<div class="sum good-line"><span>You paid ${esc(receiptLabel(recById(p.rid)))}</span><span>${money(-p.amount)}</span></div>`).join('');
   return `<div class="bd">
-    ${personLines(r).map((a) => `<div class="sum"><span>${esc(lineLabel(a))}${a.split > 1 ? ` <span class="muted">÷${a.split}</span>` : ''}</span><span>${money(a.amount)}</span></div>`).join('') || '<div class="muted small">Nothing picked yet</div>'}
+    ${rows || '<div class="muted small">Nothing picked yet</div>'}
     ${sumLine('Tax', r.tax, 'muted')}${sumLine('Tip', r.tip, 'muted')}
-    ${r.fee ? sumLine('Fees', r.fee, 'muted') : ''}${r.disc ? sumLine('Discount', -r.disc, 'muted') : ''}
+    ${Math.abs(r.fee) > 0.004 ? sumLine('Fees', r.fee, 'muted') : ''}${Math.abs(r.disc) > 0.004 ? sumLine('Discount', -r.disc, 'muted') : ''}
+    ${r.paid > 0 ? `${sumLine('Your share', r.total)}${paidRows}${sumLine(r.net >= 0 ? 'Balance you owe' : 'Owed back to you', Math.abs(r.net), 'bd-total')}` : ''}
   </div>`;
 }
 
@@ -1422,26 +1585,35 @@ function hostTotals(c) {
   const rows = S.people.map((p) => {
     const r = c.persons[p.id];
     const open = ui.openPerson === p.id;
+    const owesYou = !p.is_host && r.net > 0.004;
+    const youOwe = !p.is_host && r.net < -0.004;
     const status = p.is_host ? '<span class="pill">You</span>'
-      : final ? (r.total > 0 ? `<button class="pill ${p.paid ? 'paid' : 'unpaid'}" data-action="togglePaid" data-id="${p.id}">${p.paid ? `${ic('check')} Paid` : 'Unpaid'}</button>` : '')
+      : final ? (owesYou ? `<button class="pill ${p.paid ? 'paid' : 'unpaid'}" data-action="togglePaid" data-id="${p.id}">${p.paid ? `${ic('check')} Paid` : 'Unpaid'}</button>`
+        : youOwe ? `<button class="pill ${p.paid ? 'paid' : 'unpaid'}" data-action="togglePaid" data-id="${p.id}">${p.paid ? `${ic('check')} Sent` : 'You send'}</button>` : '<span class="pill">Square</span>')
         : p.done ? `<span class="pill paid">${ic('check')} Done</span>` : '<span class="pill">Picking</span>';
+    const shown = p.is_host ? r.total : Math.abs(r.net);
+    const tag = p.is_host ? 'share' : owesYou ? 'owes you' : youOwe ? 'you owe' : 'square';
     return `<div class="person-card">
       <div class="pc-row">
-        <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}</span><span class="amt big">${money(r.total)}</span></button>
+        <button class="pc-head" data-action="togglePerson" data-id="${p.id}"><span class="pc-name"><span class="avatar">${initials(p.name)}</span>${esc(p.name)}</span><span class="pc-amt"><span class="amt big ${youOwe ? 'warn' : ''}">${money(shown)}</span>${c.multiPayer ? `<span class="pc-tag">${tag}</span>` : ''}</span></button>
         ${status}
       </div>
-      ${open ? `${breakdown(r)}${!p.is_host ? `<div class="btn-row"><button class="btn" data-action="sharePerson" data-id="${p.id}">${ic('message')} Text ${esc(p.name)} their total</button></div>` : ''}` : ''}
+      ${open ? `${breakdown(r)}${!p.is_host && (owesYou || youOwe) ? `<div class="btn-row"><button class="btn" data-action="sharePerson" data-id="${p.id}">${ic('message')} Text ${esc(p.name)}</button></div>` : ''}` : ''}
     </div>`;
   }).join('');
   const gap = round2(c.total - c.collected);
   const doneCount = S.people.filter((p) => p.done && !p.is_host).length;
   const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
-  ${final && c.owing.length ? `<section class="card owed">
-      <div class="owed-row"><div><div class="bar-label">Still owed</div>${numEl('owed', c.stillOwed, 'owed-value')}</div>
+  ${final && (c.owing.length || c.owed.length) ? `<section class="card owed">
+      ${c.owing.length ? `<div class="owed-row"><div><div class="bar-label">Still owed to you</div>${numEl('owed', c.stillOwed, 'owed-value')}</div>
       <div class="muted small right">${c.owing.length - c.unpaid.length} of ${c.owing.length} paid</div></div>
-      ${c.unpaid.length ? '' : '<p class="muted small">Everyone has paid. Nice.</p>'}
+      ${c.unpaid.length ? '' : '<p class="muted small">Everyone has paid you. Nice.</p>'}` : ''}
+      ${c.owed.length ? `<div class="you-owe">${ic('wallet')}<div>${c.owed.map((r) => `You owe <b>${esc(r.person.name)}</b> ${money(-r.net)}${r.person.paid ? ' · sent' : ''}`).join('<br>')}<div class="muted small">They paid more than their share. Mark it Sent once you’ve paid them back.</div></div></div>` : ''}
     </section>` : ''}
+  ${multiReceipt() ? `<section class="card"><h2>Receipts</h2>
+    ${c.receipts.map((x) => `<div class="sum"><span>${esc(receiptLabel(x.rec))} <span class="muted small">· paid by ${esc(nameOf(x.payer))}</span></span><span>${money(x.total)}</span></div>`).join('')}
+  </section>` : ''}
   <section class="card">
     ${sumLine('Subtotal', c.subtotal)}${sumLine('Tax', c.tax)}${sumLine('Tip', c.tip)}
     ${c.fee ? sumLine('Fees', c.fee) : ''}${c.disc ? sumLine('Discount', -c.disc) : ''}
@@ -1480,13 +1652,14 @@ function viewHost() {
     ? (c.owing.length ? `${c.owing.length - c.unpaid.length} of ${c.owing.length} paid` : 'Finalized')
     : `${guests.filter((p) => p.done).length} of ${guests.length} done${openUnits ? ` · <span class="warn">${openUnits} not picked</span>` : ''}`;
   // Steps get a check when finished
-  const stepDone = { items: S.items.length > 0, split: S.items.length > 0 && openUnits === 0, totals: !isOpen() && c.unpaid.length === 0 };
+  const stepDone = { items: S.items.length > 0, split: S.items.length > 0 && openUnits === 0, totals: !isOpen() && c.unpaid.length === 0 && !c.unsent.length };
   // The one obvious next move
   const cta = isOpen()
     ? (!S.items.length ? ctaBtn('Add items', 'goItems') : !guests.length ? ctaBtn(`${ic('qr')} Invite friends`, 'qr') : ctaBtn('Finalize', 'finalize'))
     : (c.unpaid.length
       ? ctaBtn(c.unpaid.length === c.owing.length ? `${ic('message')} Text everyone` : `${ic('bell')} Remind unpaid`, 'nudge')
-      : `<span class="pill paid cta-pill">${ic('check')} All paid</span>`);
+      : c.unsent.length ? `<span class="pill unpaid cta-pill">${ic('wallet')} Pay back ${esc(c.unsent[0].person.name)}${c.unsent.length > 1 ? ` +${c.unsent.length - 1}` : ''}</span>`
+        : `<span class="pill paid cta-pill">${ic('check')} All settled</span>`);
   return `<header class="top">
       <div class="top-row">
         <button class="icon-btn back" data-action="home" aria-label="Home">${ic('back')}</button>
@@ -1526,13 +1699,16 @@ function viewJoin() {
 }
 
 function viewCheck(me, r) {
-  const amt = r.total;
+  const amt = Math.max(0, r.net);
+  const back = r.net < -0.004 ? -r.net : 0;
   const paid = !!me.paid;
   return `${corner()}<main class="center-screen"><div class="card check-card">
     <p class="muted">${esc(billTitle())} · <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)} ${ic('pencil')}</button></p>
     ${ui.renaming === me.id ? renameBox() : ''}
-    ${numEl('huge', amt, 'huge', true)}
-    ${paid ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
+    <p class="owe-line">${amt > 0 ? `You owe ${esc(hostName())}` : back ? `${esc(hostName())} owes you` : 'You’re all square'}</p>
+    ${numEl('huge', amt || back, 'huge', true)}
+    ${paid && amt > 0 ? `<p class="paid-note">${ic('check')} Paid — thank you</p>` : ''}
+    ${back ? (paid ? `<p class="paid-note">${ic('check')} Received</p>` : `<p class="muted">You paid more than your share. ${esc(hostName())} will send you ${money(back)}.</p>`) : ''}
     <button class="details-toggle" data-action="toggleDetails" aria-expanded="${ui.showDetails}">${ui.showDetails ? 'Hide details' : 'See details'} ${ic(ui.showDetails ? 'minus' : 'plus')}</button>
     ${ui.showDetails ? breakdown(r) : ''}
     ${amt > 0 && !me.is_host ? (paid ? `
@@ -1546,7 +1722,7 @@ function viewCheck(me, r) {
         <p class="muted small">Open your bank app → Zelle → paste.</p>
       </div>` : ''}
       ${!pay().venmo && !pay().zellePhone ? `<p class="muted">Ask ${esc(S.people.find((p) => p.is_host)?.name || 'the host')} how to pay.</p>` : ''}
-      <button class="btn full big" data-action="iPaid">${ic('check')} I've paid</button>`) : amt > 0 ? '' : '<p class="muted">Nothing to pay.</p>'}
+      <button class="btn full big" data-action="iPaid">${ic('check')} I've paid</button>`) : back && !me.is_host ? `<button class="btn full" data-action="iPaid">${paid ? 'Mark as not received' : `${ic('check')} I got it`}</button>` : amt > 0 ? '' : back ? '' : '<p class="muted">Nothing to pay.</p>'}
     <button class="btn ghost full" data-action="notMe">Not ${esc(me.name)}?</button>
   </div></main>`;
 }
@@ -1574,7 +1750,7 @@ function viewGuest() {
       <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
-        return gs.map((g, i) => claimRow(g, me.id, { coach: i === coachIdx })).join('') || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
+        return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx })) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
       })()}</div></section>
       <div class="btn-row person-tools">
         ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
@@ -1583,7 +1759,7 @@ function viewGuest() {
       ${done ? '' : '<p class="hint center">When you’ve picked everything, tap I’m done. Keep this page open — that’s where you’ll pay.</p>'}
     </main>
     <footer class="bar">
-      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : 'incl. tax & tip'}</div></div>
+      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : r.paid > 0 ? `you paid ${money(r.paid)} · ${r.net >= 0 ? `owe ${money(r.net)}` : `get back ${money(-r.net)}`}` : 'incl. tax & tip'}</div></div>
       ${!S.items.length ? '<button class="btn cta" disabled>Waiting for items</button>'
         : done ? ctaBtn(`${ic('pencil')} Edit picks`, 'toggleDone', 'outline')
         : hasPicks || r.lines.length ? ctaBtn(`${ic('check')} I’m done`, 'toggleDone')
@@ -1871,9 +2047,20 @@ document.addEventListener('input', (e) => {
     return;
   }
   const m = e.target.dataset?.model;
-  if (m) ui[m] = e.target.value;
+  if (m && m.includes(':')) ui.drafts[m] = e.target.value;
+  else if (m) ui[m] = e.target.value;
 });
 document.addEventListener('change', (e) => {
+  if (e.target.dataset?.payer) {
+    if (!editable()) { render(); return; }
+    recUpdate(e.target.dataset.payer, { payer_id: e.target.value || null });
+    toast(`Paid by ${nameOf(e.target.value)}`);
+    return;
+  }
+  if (e.target.dataset?.rname) {
+    recUpdate(e.target.dataset.rname, { name: e.target.value.trim().slice(0, 60) });
+    return;
+  }
   const gk = e.target.dataset?.gset;
   if (gk) {
     let v = e.target.value.trim();
@@ -1902,7 +2089,7 @@ document.addEventListener('change', (e) => {
     updateBill({ title: t });
   } else {
     if (!editable()) { render(); return; }
-    updateBill({ [k]: round2(Math.abs(num(e.target.value))) });
+    recUpdate(e.target.dataset.rid, { [k]: round2(Math.abs(num(e.target.value))) });
   }
 });
 document.addEventListener('keydown', (e) => {
@@ -1922,7 +2109,7 @@ function start() {
   cancelAuto(); autoSig = ''; lastLoadSig = '';
   const id = new URLSearchParams(location.search).get('b');
   S.billId = id && /^[A-Za-z0-9]{16,40}$/.test(id) ? id : null;
-  S.bill = null; S.items = []; S.people = []; S.claims = []; S.error = null;
+  S.bill = null; S.items = []; S.people = []; S.claims = []; S.receipts = []; S.error = null;
   S.hostKey = S.billId ? store.get('bs_host_' + S.billId) : null;
   S.meId = S.billId ? store.get('bs_me_' + S.billId) : null;
   ui.activePerson = S.hostKey ? S.meId : null; ui.openPerson = null; ui.editing = null; ui.qrOpen = false; ui.openOnly = false;
