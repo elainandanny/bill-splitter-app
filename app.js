@@ -397,6 +397,10 @@ async function loadSettings() {
   const { data, error } = await sb.from('bill_settings').select('*').eq('id', 1).maybeSingle();
   if (!error && data) { S.settings = data; render(); }
 }
+// Venmo's app link fills in the amount on phones; the web link is the fallback (computers, no app)
+const venmoAppLink = (amount, note) =>
+  `venmo://paycharge?txn=pay&recipients=${encodeURIComponent(pay().venmo)}&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
+const isPhone = () => /iphone|ipad|ipod|android/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const payNote = () => `${rawTitle(S.bill?.title) || 'Bill'} split`;
 const venmoLink = (amount, note) =>
   `https://venmo.com/u/${encodeURIComponent(pay().venmo)}?txn=pay&amount=${amount.toFixed(2)}&note=${encodeURIComponent(note)}`;
@@ -927,10 +931,7 @@ const A = {
       lines,
       extras.join(' · '),
       '',
-      `Venmo: ${venmoLink(r.total, payNote())}`,
-      `Zelle: ${pay().zelleName} ${pay().zellePhone}`,
-      '',
-      `Your check: ${guestLink()}`,
+      `Pay here (Venmo or Zelle): ${guestLink()}`,
     ].join('\n');
     share({ text });
   },
@@ -940,10 +941,9 @@ const A = {
     const first = c.unpaid.length === c.owing.length;
     const text = [
       first ? `Totals are in for ${billTitle()}:` : `Quick reminder for ${billTitle()}:`,
-      ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}: ${venmoLink(r.total, payNote())}`),
+      ...c.unpaid.map((r) => `• ${r.person.name} — ${money(r.total)}`),
       '',
-      `Or Zelle ${pay().zelleName} ${pay().zellePhone}`,
-      `Details: ${guestLink()}`,
+      `Pay here (Venmo or Zelle): ${guestLink()}`,
     ].join('\n');
     share({ text });
   },
@@ -1008,6 +1008,19 @@ const A = {
   pickMe(d) { S.meId = d.id; store.set('bs_me_' + S.billId, d.id); render(); },
   notMe() { S.meId = null; store.del('bs_me_' + S.billId); render(); },
   copyText(d) { copy(d.text, d.msg); },
+  async payVenmo() {
+    const me = personOf(S.meId);
+    if (!me) return;
+    const amt = calc().persons[me.id]?.total || 0;
+    // Backup: put the amount on the clipboard so it can be pasted into Venmo
+    try { await navigator.clipboard.writeText(amt.toFixed(2)); } catch { /* not allowed */ }
+    const web = venmoLink(amt, payNote());
+    if (!isPhone()) { window.open(web, '_blank', 'noopener'); return; }
+    toast(`Opening Venmo — ${money(amt)} is copied if you need to paste it`);
+    window.location.href = venmoAppLink(amt, payNote());
+    // No Venmo app? We're still here after a moment, so open the web page instead
+    setTimeout(() => { if (!document.hidden) window.location.href = web; }, 1800);
+  },
 };
 
 /* ---------- views ---------- */
@@ -1458,7 +1471,8 @@ function viewCheck(me, r) {
     ${breakdown(r)}
     ${amt > 0 && !me.is_host ? (paid ? `
       <button class="btn ghost full small" data-action="iPaid">Mark as unpaid</button>` : `
-      <a class="btn venmo full big" href="${esc(venmoLink(amt, payNote()))}">Pay ${money(amt)} with Venmo</a>
+      <button class="btn venmo full big" data-action="payVenmo">Pay ${money(amt)} with Venmo</button>
+      <p class="muted small venmo-note">The amount is copied too, in case Venmo doesn't fill it in.</p>
       <div class="zelle">
         <div class="zelle-head">Or Zelle <b>${esc(pay().zelleName)}</b></div>
         <button class="copy-row" data-action="copyText" data-text="${phoneDigits()}" data-msg="Phone number copied"><span>${esc(pay().zellePhone)}</span><span class="copy">Copy</span></button>

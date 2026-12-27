@@ -597,3 +597,4 @@ body.scrolled .top .title { font-size: 20px; }
 .merge-box { margin-top: 10px; padding: 12px; background: var(--soft); border-radius: 14px; }
 .merge-box .chips { margin-top: 8px; }
 .small-alert { font-size: 13px; margin-top: 10px; }
+.venmo-note { margin-top: -4px; }
