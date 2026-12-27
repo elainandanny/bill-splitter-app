@@ -533,3 +533,24 @@ body.sheet-open { background-color: #e6e2dc; }
 .top .title { font-size: 25px; }
 body.scrolled .top .title { font-size: 20px; }
 .top-row .theme-btn { margin-right: -4px; }
+
+/* Slots: several of the same dish */
+.slots { padding: 0 14px 14px 52px; display: flex; flex-wrap: wrap; gap: 8px; }
+.slot { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-height: 40px; padding: 0 14px 0 6px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-size: 14px; color: var(--text); transition: transform .45s var(--spring), background-color .2s, border-color .2s; }
+.slot:active { transform: scale(.94); transition-duration: .12s; }
+.slot-n { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--soft); font-size: 12px; font-weight: 600; flex-shrink: 0; }
+.slot-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.slot.open { border-style: dashed; color: var(--muted); }
+.slot.on { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
+.slot.on .slot-n { background: color-mix(in srgb, var(--on-primary) 20%, transparent); color: var(--on-primary); }
+.slot-hint { flex-basis: 100%; font-size: 12px; color: var(--muted); margin-top: 2px; }
+#app.enter .slots, .slots { animation: fadeUp .35s var(--ease-out) both; }
+
+/* Names */
+.name-btn { border: 0; background: none; padding: 0; font: inherit; color: var(--ink, var(--primary)); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.name-btn .ic { width: 14px; height: 14px; }
+.rename-box { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
+.rename-box .inp { flex: 1; min-width: 0; }
+.rename-box .btn { padding: 0 14px; }
+.person-tools { justify-content: center; margin-top: 8px; }
+.person-tools .btn { flex: 0 1 auto; }

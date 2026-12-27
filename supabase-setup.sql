@@ -137,7 +137,7 @@ begin
   end if;
   -- Housekeeping: bills older than 30 days delete themselves.
   delete from bill_bills where created_at < now() - interval '30 days';
-  insert into bill_bills (id, title) values (p_bill, coalesce(nullif(left(p_title, 60), ''), 'Bill'));
+  insert into bill_bills (id, title) values (p_bill, coalesce(left(p_title, 60), ''));
   insert into bill_secrets (bill_id, host_key) values (p_bill, p_key);
 end $$;
 
@@ -176,7 +176,7 @@ language plpgsql security definer set search_path = public as $$
 begin
   perform bill_check_host(p_bill, p_key);
   update bill_bills set
-    title      = coalesce(nullif(left(p_patch->>'title', 60), ''), title),
+    title      = case when p_patch ? 'title' then left(coalesce(p_patch->>'title', ''), 60) else title end,
     tax_type   = coalesce(p_patch->>'tax_type', tax_type),
     tax_value  = coalesce((p_patch->>'tax_value')::numeric, tax_value),
     tip_type   = coalesce(p_patch->>'tip_type', tip_type),
@@ -225,7 +225,7 @@ grant usage on schema public to anon, authenticated;
 grant select on public.bill_bills, public.bill_items, public.bill_people, public.bill_claims to anon, authenticated;
 grant insert on public.bill_people to anon, authenticated;
 revoke update on public.bill_people, public.bill_items, public.bill_bills from anon, authenticated;
-grant update (done, paid) on public.bill_people to anon, authenticated;
+grant update (done, paid, name) on public.bill_people to anon, authenticated;
 grant update (shared) on public.bill_items to anon, authenticated;
 grant insert, delete on public.bill_claims to anon, authenticated;
 revoke all on public.bill_secrets from anon, authenticated;
