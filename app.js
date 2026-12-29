@@ -927,8 +927,8 @@ const A = {
     const rec = newReceiptObj();
     S.receipts.push(rec);
     ui.rcpt = rec.id;
-    const pause = S.bill.auto_finalize !== false;
-    if (pause) { S.bill.auto_finalize = false; cancelAuto(); updateBill({ auto_finalize: false }); toast('Auto-send paused while you add receipts'); }
+    const pause = S.bill.auto_finalize !== false || S.bill.receipts_done;
+    if (pause) { S.bill.auto_finalize = false; S.bill.receipts_done = false; cancelAuto(); updateBill({ auto_finalize: false, receipts_done: false }); toast('Auto-send paused while you add receipts'); }
     render();
     const el = document.querySelector(`[data-receipt="${rec.id}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -989,7 +989,7 @@ const A = {
       S.receipts.push(rec);
       if (!(await hostRpc('bill_save_receipt', { p_r: rec }))) { S.receipts = S.receipts.filter((x) => x.id !== rec.id); render(); return; }
       rid = rec.id;
-      if (S.bill.auto_finalize !== false) { S.bill.auto_finalize = false; cancelAuto(); updateBill({ auto_finalize: false }); }
+      if (S.bill.auto_finalize !== false || S.bill.receipts_done) { S.bill.auto_finalize = false; S.bill.receipts_done = false; cancelAuto(); updateBill({ auto_finalize: false, receipts_done: false }); }
     }
     ui.rcpt = rid;
     const start = S.items.length;
@@ -1022,6 +1022,15 @@ const A = {
     if (await updateBill({ auto_finalize: on })) toast(on ? 'Totals go out 30 seconds after everyone’s done' : 'Auto-send is off — tap Finalize when you’re ready');
   },
   autoOff() { return A.setAuto({ on: 'false' }); },
+  async setReceiptsDone(d) {
+    if (!editable()) return;
+    const on = d.on === 'true';
+    const patch = { receipts_done: on };
+    if (on && S.bill.auto_finalize === false) patch.auto_finalize = true; // the night's wrapping up: auto-send back on
+    Object.assign(S.bill, patch);
+    render();
+    if (await updateBill(patch)) toast(on ? (patch.auto_finalize ? 'Friends can finish up — auto-send is back on' : 'Friends can finish up') : 'Friends will wait for more receipts');
+  },
   toggleRounding() { if (!editable()) return; updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
 
   // People and claims
@@ -1057,6 +1066,7 @@ const A = {
   // Tap a row: single item toggles; a group with quantity adds one more
   async tapGroup(d) {
     const g = groupByKey(d.key);
+    if (g && rcptLocked(g.units[0]?.id)) { lockedToast(); return; }
     if (g?.credit) { toast('Coupons and discounts are taken off everyone automatically'); return; }
     if (g?.splitAll) { toast('This one is split with everyone'); return; }
     if (g && g.units.length > 1) {
@@ -1080,6 +1090,7 @@ const A = {
   async slot(d) {
     const pid = claimPid();
     if (!pid) return;
+    if (rcptLocked(d.id)) { lockedToast(); return; }
     if (claimersOf(d.id).includes(pid)) return removeClaim(d.id, pid);
     // Open slot: ask the server so two phones can't take the same one; taken slot: join it (split)
     if (!claimersOf(d.id).length) {
@@ -1106,7 +1117,14 @@ const A = {
     if (cur !== 'all') setReviewed(cur, true);
     const next = nextUnreviewed(cur);
     if (next) { ui.rcptView = next.id; window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`Next: ${receiptLabel(next)}`); }
+    else if (!receiptsIn()) toast(`Done. ${hostName()} may still add receipts — keep this page open`);
     render();
+  },
+  reopenRcpt(d) {
+    setReviewed(d.rid, false);
+    if (multiReceipt()) ui.rcptView = d.rid;
+    render();
+    toast('Reopened — change your picks, then tap Done with this receipt');
   },
   // On the last receipt the same button finishes the whole bill
   finishAll() {
@@ -1242,6 +1260,7 @@ const A = {
   },
   async portion(d) {
     if (!editable()) return;
+    if (rcptLocked(d.item)) { lockedToast(); return; }
     const c = S.claims.find((x) => x.item_id === d.item && x.person_id === d.id);
     if (!c) return;
     const s = seatsOf(d.id);
@@ -1437,12 +1456,15 @@ function itemRow(g) {
       <div class="btn-row"><button class="btn" data-action="cancelEdit">Cancel</button><button class="btn primary" data-action="saveEdit">Save</button></div>
     </div>`;
   }
-  return `<div class="row" data-item="${esc(g.key)}">
-    <button class="row-main" data-action="editItem" data-key="${esc(g.key)}">
+  const main = `<button class="row-main" data-action="editItem" data-key="${esc(g.key)}">
       <span class="row-name">${q > 1 ? `<span class="qty">${q}×</span> ` : ''}${esc(g.name)}${g.splitAll ? ' <span class="tag">Everyone</span>' : ''}</span>
       ${priceCol(g)}
-    </button>
-    ${isOpen() ? `<button class="icon-btn" data-action="deleteGroup" data-key="${esc(g.key)}" aria-label="Delete ${esc(g.name)}">${ic('x')}</button>` : ''}
+    </button>`;
+  if (!isOpen()) return `<div class="row" data-item="${esc(g.key)}">${main}</div>`;
+  // Swipe left to show Delete; keep swiping to delete
+  return `<div class="row swipe" data-item="${esc(g.key)}">
+    <button class="swipe-del" data-action="deleteGroup" data-key="${esc(g.key)}" aria-label="Delete ${esc(g.name)}">${ic('trash')}<span>Delete</span></button>
+    <div class="swipe-face">${main}</div>
   </div>`;
 }
 
@@ -1524,11 +1546,11 @@ function reviewed(rid) {
   const snap = revMap()[rid];
   if (!snap) return false;
   const s = new Set(snap);
-  return S.items.filter((i) => receiptOf(i).id === rid).every((i) => s.has(i.id));
+  return S.items.filter((i) => receiptOf(i) === rid).every((i) => s.has(i.id));
 }
 function setReviewed(rid, on) {
   const m = revMap();
-  if (on) m[rid] = S.items.filter((i) => receiptOf(i).id === rid).map((i) => i.id); else delete m[rid];
+  if (on) m[rid] = S.items.filter((i) => receiptOf(i) === rid).map((i) => i.id); else delete m[rid];
   store.set(revKey(), JSON.stringify(m));
 }
 const reviewCount = () => receipts().filter((r) => reviewed(r.id)).length;
@@ -1547,6 +1569,9 @@ function viewRcpt() {
   }
   return ui.rcptView !== 'all' && receipts().some((r) => r.id === ui.rcptView) ? ui.rcptView : 'all';
 }
+// A friend's finished receipt is read-only for them until they reopen it
+const rcptLocked = (itemId) => multiReceipt() && !isHost() && !!S.meId && reviewed(receiptOf(itemById(itemId) || {}));
+const lockedToast = () => toast('You finished this receipt — tap Reopen to change it');
 const nextUnreviewed = (except) => receipts().find((r) => r.id !== except && !reviewed(r.id));
 
 function payerSelect(rec) {
@@ -1606,6 +1631,15 @@ function scanSteps() {
         <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
         <button class="btn full" data-action="importReceipt">Fill in items</button>` : ''}`;
 }
+// Host: "All receipts are in" — until then friends on multi-receipt bills can only finish receipt by receipt
+function receiptsDoneCard() {
+  if (!multiReceipt() || !isOpen()) return '';
+  const on = !!S.bill.receipts_done;
+  return on
+    ? `<div class="rdone on">${ic('check')}<span><b>All receipts are in.</b> Friends can finish up.</span><button class="btn ghost small" data-action="setReceiptsDone" data-on="false">Undo</button></div>`
+    : `<button class="btn full rdone-btn" data-action="setReceiptsDone" data-on="true">${ic('check')} All receipts are in</button>
+       <p class="hint center rdone-hint">Friends can’t tap I’m done until you do this.</p>`;
+}
 function addPanel() {
   const into = ui.adding !== 'new' ? recById(ui.adding) : null;
   return `<section class="card add-panel">
@@ -1634,6 +1668,7 @@ function hostItems(c) {
     ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}`;
   return `${finalBanner()}
   ${S.items.length || adding ? cards : scanCard + cards}
+  ${adding ? '' : receiptsDoneCard()}
   ${tools}`;
 }
 
@@ -1672,7 +1707,9 @@ function withHeads(gs, row, review = false, noFoot = false) {
       last = g.rid;
       const rec = recById(g.rid);
       const on = review && reviewed(g.rid);
-      h += `<div class="rcpt-head ${on ? 'checked' : ''}"><span>${on ? `<span class="rh-check">${ic('check')}</span>` : ''}${esc(receiptLabel(rec))}</span><span class="muted small">Paid by ${esc(nameOf(payerOf(rec)))}</span></div>`;
+      h += `<div class="rcpt-head ${on ? 'checked' : ''}"><span>${on ? `<span class="rh-check">${ic('check')}</span>` : ''}${esc(receiptLabel(rec))}</span>${on
+        ? `<button class="btn small rh-reopen" data-action="reopenRcpt" data-rid="${g.rid}">${ic('pencil')} Reopen</button>`
+        : `<span class="muted small">Paid by ${esc(nameOf(payerOf(rec)))}</span>`}</div>`;
     }
     return h + row(g, i);
   }).join('');
@@ -1718,7 +1755,7 @@ function claimRow(g, pid, { host = false, coach = false } = {}) {
   const expanded = q > 1 && !g.splitAll && isOpen() && ui.expanded.has(g.key);
   const hint = q > 1 && !g.splitAll && isOpen() && !expanded && !meDone() && !mineUnits ? (open ? ' · tap to add' : ' · tap to split') : '';
   const meLabel = pid === S.meId ? 'You' : esc(nameOf(pid));
-  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''}" data-row="${esc(g.key)}">
+  return `<div class="claim ${mineUnits || (g.splitAll && pid) ? 'on' : ''} ${coach ? 'coach' : ''} ${!host && rcptLocked(g.units[0]?.id) ? 'rlocked' : ''}" data-row="${esc(g.key)}">
     <div class="claim-top">
       <button class="claim-tap" data-action="tapGroup" data-key="${esc(g.key)}" aria-pressed="${!!mineUnits}"${q > 1 ? ` aria-expanded="${expanded}"` : ''}>
         <span class="check">${g.splitAll ? ic('users') : mineUnits ? (q > 1 ? mineUnits : ic('check')) : pid && isOpen() ? ic('plus', 'faint') : ''}</span>
@@ -1982,7 +2019,7 @@ function viewGuest() {
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
         return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx }), !done && isOpen(), true) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
       })()}</div></section>
-      ${multiReceipt() && isOpen() && !done && nextUnreviewed(viewRcpt()) ? `<button class="btn ghost full small early-done" data-action="finishAll">I’m done with everything</button>` : ''}
+      ${multiReceipt() && isOpen() && !done && receiptsIn() && nextUnreviewed(viewRcpt()) ? `<button class="btn ghost full small early-done" data-action="finishAll">I’m done with everything</button>` : ''}
       <div class="btn-row person-tools">
         ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
         <button class="btn ghost small" data-action="notMe">Not ${esc(me.name)}?</button>
@@ -2000,16 +2037,19 @@ function viewGuest() {
 }
 
 // Multi-receipt friends: one button that always says what it does
+const receiptsIn = () => !multiReceipt() || !!S.bill.receipts_done;
 function stepLabel() {
   const rs = receipts(); const cur = viewRcpt();
+  if (!receiptsIn() && !nextUnreviewed(cur) && (cur === 'all' || reviewed(cur))) return `${esc(hostName())} may add more`;
   if (cur === 'all') return `${reviewCount()} of ${rs.length} receipts done`;
   return `Receipt ${rs.findIndex((r) => r.id === cur) + 1} of ${rs.length}`;
 }
 function stepCta() {
   const cur = viewRcpt();
   const next = nextUnreviewed(cur);
-  if (cur === 'all') return next ? ctaBtn(`Next: ${esc(receiptLabel(next))}`, 'goNext', 'primary trunc') : ctaBtn(`${ic('check')} I’m done`, 'finishAll');
-  if (!next) return ctaBtn(`${ic('check')} I’m done`, 'finishAll');
+  const wait = '<button class="btn cta outline" disabled>More receipts coming</button>';
+  if (cur === 'all') return next ? ctaBtn(`Next: ${esc(receiptLabel(next))}`, 'goNext', 'primary trunc') : receiptsIn() ? ctaBtn(`${ic('check')} I’m done`, 'finishAll') : wait;
+  if (!next) return !receiptsIn() ? (reviewed(cur) ? wait : ctaBtn(`${ic('check')} Done with this receipt`, 'reviewRcpt')) : ctaBtn(`${ic('check')} I’m done`, 'finishAll');
   return reviewed(cur) ? ctaBtn(`Next: ${esc(receiptLabel(next))}`, 'goNext', 'primary trunc') : ctaBtn(`${ic('check')} Done with this receipt`, 'reviewRcpt');
 }
 
@@ -2089,7 +2129,7 @@ function unseenItems() {
 function newItemsBanner() {
   const fresh = unseenItems();
   if (!fresh.length) return '';
-  const rids = [...new Set(fresh.map((i) => receiptOf(i).id))];
+  const rids = [...new Set(fresh.map((i) => receiptOf(i)))];
   const names = [...new Set(fresh.map((i) => i.name.trim()))];
   const where = multiReceipt() && rids.some((id) => id !== MAIN) ? `the ${rids.map((id) => receiptLabel(recById(id))).join(' and ')} receipt`
     : names.length <= 2 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
@@ -2294,6 +2334,71 @@ document.addEventListener('touchend', endTouch, { passive: true });
 document.addEventListener('touchcancel', endTouch, { passive: true });
 
 /* ---------- events ---------- */
+/* ---------- swipe to delete (host item rows) ---------- */
+const SW = { el: null, face: null, x0: 0, y0: 0, dx: 0, base: 0, on: false, moved: false, open: null };
+const REVEAL = 92;
+function swipeClose(except) {
+  if (SW.open && SW.open !== except) {
+    const f = SW.open.querySelector('.swipe-face');
+    if (f) { f.style.transition = ''; f.style.transform = ''; }
+    SW.open.classList.remove('open');
+    SW.open = null;
+  }
+}
+document.addEventListener('pointerdown', (e) => {
+  const face = e.target.closest('.swipe-face');
+  if (!face) { if (SW.open && !e.target.closest('.swipe-del')) swipeClose(); return; }
+  const row = face.parentElement;
+  swipeClose(row);
+  Object.assign(SW, { el: row, face, x0: e.clientX, y0: e.clientY, dx: 0, base: row.classList.contains('open') ? -REVEAL : 0, on: false, moved: false });
+}, { passive: true });
+document.addEventListener('pointermove', (e) => {
+  if (!SW.el) return;
+  const dx = e.clientX - SW.x0, dy = e.clientY - SW.y0;
+  if (!SW.on) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { SW.el = null; return; } // scrolling
+    if (Math.abs(dx) < 8) return;
+    SW.on = true; SW.moved = true;
+    SW.face.style.transition = 'none';
+    SW.el.classList.add('swiping');
+  }
+  const w = SW.el.offsetWidth;
+  SW.dx = Math.min(0, Math.max(-w, SW.base + dx));
+  SW.face.style.transform = `translateX(${SW.dx}px)`;
+  SW.el.classList.toggle('full', SW.dx < -w * 0.6);
+}, { passive: true });
+function swipeEnd() {
+  if (!SW.el) return;
+  const row = SW.el, face = SW.face, w = row.offsetWidth, dx = SW.dx, wasOn = SW.on;
+  SW.el = null;
+  if (!wasOn) return;
+  row.classList.remove('swiping');
+  face.style.transition = '';
+  if (dx < -w * 0.6) {
+    // Full swipe: slide away, then delete (Undo bar appears)
+    face.style.transform = `translateX(${-w}px)`;
+    row.classList.add('gone');
+    setTimeout(() => A.deleteGroup({ key: row.dataset.item }).catch(showErr), 180);
+  } else if (dx < -REVEAL / 2) {
+    face.style.transform = `translateX(${-REVEAL}px)`;
+    row.classList.add('open'); SW.open = row;
+  } else {
+    face.style.transform = ''; row.classList.remove('open', 'full');
+    if (SW.open === row) SW.open = null;
+  }
+}
+document.addEventListener('pointerup', swipeEnd, { passive: true });
+document.addEventListener('pointercancel', swipeEnd, { passive: true });
+// A swipe (or tapping an open row) shouldn't also open the item editor
+document.addEventListener('click', (e) => {
+  const face = e.target.closest('.swipe-face');
+  if (face && (SW.moved || face.parentElement.classList.contains('open'))) {
+    e.stopPropagation(); e.preventDefault();
+    if (!SW.moved) swipeClose();
+    SW.moved = false;
+  } else SW.moved = false;
+}, true);
+
 document.addEventListener('click', (e) => {
   if (ui.rpOpen && !e.target.closest('.rcpt-pick')) { ui.rpOpen = false; render(); return; }
   const el = e.target.closest('[data-action],[data-stop]');

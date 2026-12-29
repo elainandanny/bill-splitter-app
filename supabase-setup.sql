@@ -446,6 +446,8 @@ end $$;
 
 -- The host can turn auto-send off for a bill (e.g. while still adding receipts)
 alter table public.bill_bills add column if not exists auto_finalize boolean not null default true;
+-- The host confirms when every receipt has been added (multi-receipt bills)
+alter table public.bill_bills add column if not exists receipts_done boolean not null default false;
 
 -- Coupons / negative lines are shared by everyone, so they never block auto-finalize
 create or replace function public.bill_try_finalize(p_bill text) returns int
@@ -539,7 +541,8 @@ begin
     status     = coalesce(p_patch->>'status', status),
     receipt_name = case when p_patch ? 'receipt_name' then left(coalesce(p_patch->>'receipt_name', ''), 60) else receipt_name end,
     payer_id   = case when p_patch ? 'payer_id' then new_payer else payer_id end,
-    auto_finalize = coalesce((p_patch->>'auto_finalize')::boolean, auto_finalize)
+    auto_finalize = coalesce((p_patch->>'auto_finalize')::boolean, auto_finalize),
+    receipts_done = coalesce((p_patch->>'receipts_done')::boolean, receipts_done)
   where id = p_bill;
 end $$;
 

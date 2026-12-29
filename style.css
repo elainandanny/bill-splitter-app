@@ -953,3 +953,36 @@ button.rp-select { width: 100%; border: 0; text-align: left; cursor: pointer; fo
 .btn.trunc { max-width: 62vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
 .early-done { margin-top: -4px; }
 .rp-row .rp-select { flex: 1; min-width: 0; }
+
+/* Swipe to delete */
+.row.swipe { position: relative; overflow: hidden; display: block; border-radius: 0; }
+.swipe-face { position: relative; z-index: 1; background: var(--card); transition: transform .28s var(--ease-out, ease); touch-action: pan-y; will-change: transform; }
+.swipe-face .row-main { width: 100%; }
+.swipe-del {
+  position: absolute; inset: 0 0 1px auto; width: 100%; display: flex; align-items: center; justify-content: flex-end; gap: 6px;
+  padding-right: 22px; border: 0; background: var(--danger); color: #fff; font: inherit; font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.swipe-del .ic { width: 18px; height: 18px; }
+.row.swipe.full .swipe-del { justify-content: flex-start; padding-left: 22px; }
+.row.swipe.gone { transition: opacity .18s; opacity: .3; }
+.row.swipe:not(.open):not(.swiping) .swipe-del { visibility: hidden; }
+
+/* Receipt picker never pushes past the edge */
+.rp-row { min-width: 0; }
+.rp-row .rp-add { flex: none; white-space: nowrap; }
+
+/* Host: all receipts are in */
+.rdone-btn { margin-top: 2px; border-style: dashed; }
+.rdone-hint { margin-top: 4px; }
+.rdone { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--r-ctl); background: var(--good-bg); color: var(--good); font-size: 15px; }
+.rdone > .ic { width: 18px; height: 18px; flex: none; }
+.rdone span { flex: 1; }
+.rdone .btn { color: var(--good); }
+
+/* Friends: finished receipts */
+.rh-reopen { min-height: 34px; padding: 0 12px; font-size: 14px; }
+.rh-reopen .ic { width: 14px; height: 14px; }
+.claim.rlocked { opacity: .78; }
+.claim.rlocked .claim-tap { cursor: default; }
+.receipt-total > span:first-child { font-family: var(--ui); font-size: 16px; font-weight: 600; letter-spacing: 0; align-self: center; min-width: 0; padding-right: 12px; }
+.receipt-total { align-items: center; }
