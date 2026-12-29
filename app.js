@@ -1319,8 +1319,7 @@ function viewHome() {
     <input id="pin" class="inp big" data-model="pin" data-enter="unlock" type="password" inputmode="numeric" autocomplete="current-password" placeholder="Host PIN" value="${esc(ui.pin)}">
     <button class="btn primary full big" data-action="unlock" ${ui.busy ? 'disabled' : ''}>${ui.busy ? 'One sec…' : 'Unlock'}</button>`;
   return `${corner(hasPin ? `<button class="icon-btn theme-btn" data-action="openSettings" aria-label="Settings">${ic('gear')}</button>` : '')}<main class="center-screen">
-    <div class="card hero home-hero">
-      ${ic('receipt', 'hero-ic')}
+    <div class="stub hero home-hero">
       <h1>Split it.</h1>
       ${hasPin ? `
         <p class="muted">Snap the receipt, share a QR code, everyone taps what they had.</p>
@@ -1437,7 +1436,7 @@ function receiptCard(rec, rc) {
     <div class="receipt-top">
       ${multiReceipt()
         ? `<input class="receipt-name" data-rname="${rid}" value="${esc(rec.name || '')}" placeholder="${esc(receiptLabel({ ...rec, name: '' }))}" maxlength="60" data-enter="blur" aria-label="Receipt name">`
-        : `<h2>Items${gs.length ? ` · ${rc.items.length}` : ''}</h2>`}
+        : `<h2>Items${gs.length ? ` <span class="count">${rc.items.length}</span>` : ''}</h2>`}
       ${!rec.main && isOpen() ? `<button class="icon-btn" data-action="deleteReceipt" data-rid="${rid}" aria-label="Remove ${esc(receiptLabel(rec))}">${ic('trash')}</button>` : ''}
     </div>
     ${S.people.length ? payerSelect(rec) : ''}
@@ -1523,7 +1522,7 @@ function withHeads(gs, row) {
     if (g.rid !== last) {
       last = g.rid;
       const rec = recById(g.rid);
-      h = `<div class="rcpt-head"><span>${esc(receiptLabel(rec))}</span><span class="muted small">paid by ${esc(nameOf(payerOf(rec)))}</span></div>`;
+      h = `<div class="rcpt-head"><span>${esc(receiptLabel(rec))}</span><span class="muted small">Paid by ${esc(nameOf(payerOf(rec)))}</span></div>`;
     }
     return h + row(g, i);
   }).join('');
@@ -1601,7 +1600,7 @@ function hostSplit(c) {
   const guests = S.people.filter((p) => !p.is_host).length;
   return `${finalBanner()}
   <section class="card">
-    <h2>People${guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>
+    <h2>People${guests ? ` <span class="count">${doneCount} of ${guests} done</span>` : ''}</h2>
     <div class="chips wrap ${!active && S.people.length ? 'coach-chips' : ''}">${S.people.map((p) => `<span class="person ${active === p.id ? 'on' : ''}" data-person="${p.id}">
         <button data-action="pickPerson" data-id="${p.id}" aria-pressed="${active === p.id}"><span class="avatar">${p.done && !p.is_host ? ic('check') : initials(p.name)}</span>${esc(p.name)}${plusTag(p.id)}${p.is_host ? ' <span class="muted">(you)</span>' : ''} <span class="muted">${money(c.persons[p.id].total)}</span></button>
         ${active === p.id && !p.is_host && isOpen() ? `<button class="x" data-action="removePerson" data-id="${p.id}" aria-label="Remove ${esc(p.name)}">${ic('x')}</button>` : ''}
@@ -1620,7 +1619,7 @@ function hostSplit(c) {
       <div class="chips wrap">${S.people.filter((p) => p.id !== active).map((p) => `<button class="chip" data-action="mergeInto" data-id="${p.id}">${esc(p.name)}</button>`).join('')}</div></div>` : ''}
     ${(() => { const names = S.people.map((p) => p.name.trim().toLowerCase()); const dup = names.find((n, i) => names.indexOf(n) !== i); return dup ? `<p class="alert small-alert">Two people are named “${esc(S.people.find((p) => p.name.trim().toLowerCase() === dup).name)}”. If it's the same person, select one and tap Merge.</p>` : ''; })()}
   </section>
-  <section class="card">
+  <section class="card picks">
     <div class="card-title-row">
       <h2>Items</h2>
       <label class="mini-switch"><span>Still open only</span><input type="checkbox" data-action="toggleOpenOnly" ${ui.openOnly ? 'checked' : ''}></label>
@@ -1684,7 +1683,7 @@ function hostTotals(c) {
       ${c.owed.length ? `<div class="you-owe">${ic('wallet')}<div>${c.owed.map((r) => `You owe <b>${esc(r.person.name)}</b> ${money(-r.net)}${r.person.paid ? ' · sent' : ''}`).join('<br>')}<div class="muted small">They paid more than their share. Mark it Sent once you’ve paid them back.</div></div></div>` : ''}
     </section>` : ''}
   ${multiReceipt() ? `<section class="card"><h2>Receipts</h2>
-    ${c.receipts.map((x) => `<div class="sum"><span>${esc(receiptLabel(x.rec))} <span class="muted small">· paid by ${esc(nameOf(x.payer))}</span></span><span>${money(x.total)}</span></div>`).join('')}
+    ${c.receipts.map((x) => `<div class="sum rc-sum"><span>${esc(receiptLabel(x.rec))}<span class="muted small rc-by">Paid by ${esc(nameOf(x.payer))}</span></span><span>${money(x.total)}</span></div>`).join('')}
   </section>` : ''}
   <section class="card">
     ${sumLine('Subtotal', c.subtotal)}${sumLine('Tax', c.tax)}${sumLine('Tip', c.tip)}
@@ -1693,7 +1692,7 @@ function hostTotals(c) {
     ${S.people.length ? `<div class="sum muted"><span>Covered by everyone</span><span>${money(c.collected)}</span></div>` : ''}
     ${c.unassigned.length ? `<div class="alert">Nobody picked: ${groups().map((g) => [g, groupShares(g).open]).filter(([, o]) => o).map(([g, o]) => `${o > 1 ? o + '× ' : ''}${esc(g.name)}`).join(', ')}${gap > 0 ? ` (${money(gap)} with tax & tip)` : ''}</div>` : ''}
   </section>
-  <section class="card"><h2>Each person${!final && guests ? ` · ${doneCount} of ${guests} done` : ''}</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
+  <section class="card"><h2>Each person${!final && guests ? ` <span class="count">${doneCount} of ${guests} done</span>` : ''}</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
   ${final ? '' : '<p class="hint center">When you tap Finalize, everyone’s screen switches to their final total with Venmo and Zelle buttons.</p>'}`;
 }
 
@@ -1753,11 +1752,10 @@ function viewHost() {
 function viewJoin() {
   const open = isOpen();
   const others = S.people;
-  return `${corner()}<main class="center-screen"><div class="card hero">
-    ${ic('receipt', 'hero-ic')}
+  return `${corner()}<main class="center-screen"><div class="stub hero join-hero">
     <p class="invite-line">${esc(hostName())} invited you to</p>
     <h1>${esc(rawTitle(S.bill.title) || 'split the bill')}</h1>
-    <p class="muted small">${S.people.length} ${S.people.length === 1 ? 'person' : 'people'} so far${S.items.length ? ` · ${S.items.length} items` : ''}</p>
+    <p class="muted small join-meta">${S.people.length === 1 ? '1 person has' : `${S.people.length} people have`} joined${S.items.length ? `, ${S.items.length} items on the bill` : ''}</p>
     ${open ? `<p class="muted">Add your name, then tap what you had.</p>
       <input id="joinName" class="inp big" data-model="joinName" data-enter="join" placeholder="Your name" autocomplete="given-name" maxlength="40" value="${esc(ui.joinName)}">
       ${seatsPicker(ui.joinSeats, 'joinSeats')}
@@ -1775,8 +1773,8 @@ function viewCheck(me, r) {
   const amt = Math.max(0, r.net);
   const back = r.net < -0.004 ? -r.net : 0;
   const paid = !!me.paid;
-  return `${corner()}<main class="center-screen"><div class="card check-card">
-    <p class="muted">${esc(billTitle())} · <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)}${plusTag(me.id)} ${ic('pencil')}</button></p>
+  return `${corner()}<main class="center-screen check-screen"><div class="stub check-card">
+    <div class="stub-head"><span class="stub-title">${esc(billTitle())}</span><button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)}${plusTag(me.id)} ${ic('pencil')}</button></div>
     ${ui.renaming === me.id ? renameBox() : ''}
     <p class="owe-line">${amt > 0 ? `You owe ${esc(hostName())}` : back ? `${esc(hostName())} owes you` : 'You’re all square'}</p>
     ${numEl('huge', amt || back, 'huge', true)}
@@ -1785,6 +1783,7 @@ function viewCheck(me, r) {
     ${back ? (paid ? `<p class="paid-note">${ic('check')} Received</p>` : `<p class="muted">You paid more than your share. ${esc(hostName())} will send you ${money(back)}.</p>`) : ''}
     <button class="details-toggle" data-action="toggleDetails" aria-expanded="${ui.showDetails}">${ui.showDetails ? 'Hide details' : 'See details'} ${ic(ui.showDetails ? 'minus' : 'plus')}</button>
     ${ui.showDetails ? breakdown(r) : ''}
+    </div><div class="check-actions">
     ${amt > 0 && !me.is_host ? (paid ? `
       <button class="btn ghost full small" data-action="iPaid">Mark as unpaid</button>` : `
       ${pay().venmo ? `<button class="btn venmo full big" data-action="payVenmo">Pay ${money(amt)} to ${esc(hostName())}</button>
@@ -1821,7 +1820,7 @@ function viewGuest() {
         <span class="done-ic">${ic('check')}</span>
         <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div></div>
       </section>` : '')}
-      <section class="card ${done ? 'locked' : ''}"><div class="list">${(() => {
+      <section class="card picks ${done ? 'locked' : ''}"><div class="list">${(() => {
         const gs = groups();
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
         return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx })) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;

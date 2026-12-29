@@ -697,3 +697,146 @@ body.scrolled .top .title { font-size: 20px; }
 .chip.portion{font-size:.82rem;padding:5px 10px;min-height:30px;border-color:var(--primary);color:var(--ink);font-weight:600}
 .chip.portion.one{border-style:dashed;color:var(--muted);border-color:var(--line)}
 .covers{margin-top:-4px}
+
+/* =====================================================================
+   Design system v2 — "the check on the table"
+   Stone tabletop, white paper, a torn receipt stub for the one number
+   that matters. Bricolage Grotesque for money and titles, Instrument
+   Sans for everything you read or tap.
+   ===================================================================== */
+:root {
+  --bg: #e8ebe7;          /* stone tabletop */
+  --card: #ffffff;        /* paper */
+  --paper: #fdfdfb;       /* receipt stub */
+  --text: #17201a;
+  --muted: #59625c;
+  --line: #d8ddd8;
+  --soft: #f0f2ef;
+  --primary-soft: #eef1ed;
+  --good: #3f7354;
+  --good-bg: #e7f0ea;
+  --warn: #a2552f;
+  --warn-bg: #f6ebe4;
+  --danger: #a33f32;
+  --radius: 22px;
+  --r-ctl: 14px;
+  --display: "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif;
+  --ui: "Instrument Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --serif: var(--display);
+  --shadow: 0 1px 0 rgba(23, 32, 26, .04);
+}
+:root[data-theme="dark"] {
+  --bg: #0d110f; --card: #161b18; --paper: #1b211d; --text: #e6ebe7; --muted: #96a09a;
+  --line: #262d29; --soft: #1d2320; --primary-soft: #1d2320;
+  --good: #8fc0a1; --good-bg: #17231c; --warn: #e0a07f; --warn-bg: #2a1d16; --danger: #e58b7d; --shadow: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0d110f; --card: #161b18; --paper: #1b211d; --text: #e6ebe7; --muted: #96a09a;
+    --line: #262d29; --soft: #1d2320; --primary-soft: #1d2320;
+    --good: #8fc0a1; --good-bg: #17231c; --warn: #e0a07f; --warn-bg: #2a1d16; --danger: #e58b7d; --shadow: none;
+  }
+}
+
+body { font-family: var(--ui); font-size: 16px; line-height: 1.45; font-feature-settings: "ss01" 0; }
+/* Money always lines up */
+.amt, .calc, .bar-value, .huge, .owed-value, .sum span:last-child, .row-price, .claim-price, .pc-amt { font-variant-numeric: tabular-nums; }
+
+/* Type scale: 13 / 15 / 16 / 20 / 25 / 32 / 40 / 64 */
+.title, .hero h1, .sheet h2, .title-input, .receipt-name { font-family: var(--display); font-weight: 650; letter-spacing: -0.025em; }
+.title { font-size: 25px; }
+.title-input { font-size: 25px; }
+.hero h1 { font-size: 32px; line-height: 1.05; }
+.home-hero h1 { font-size: 64px; letter-spacing: -0.045em; font-weight: 750; }
+.sheet h2 { font-size: 25px; }
+.amt.big { font-family: var(--display); font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.sum.total { font-family: var(--display); font-size: 25px; font-weight: 650; letter-spacing: -0.02em; }
+.bar-value { font-family: var(--display); font-size: 32px; font-weight: 700; letter-spacing: -0.03em; }
+.owed-value { font-family: var(--display); font-size: 40px; font-weight: 700; letter-spacing: -0.035em; }
+.huge { font-family: var(--display); font-size: 64px; font-weight: 750; letter-spacing: -0.05em; line-height: .95; }
+
+/* Labels: sentence case, weight does the work */
+.card h2, .receipt-sub h3, .bd-head, .bar-label, .copy, .tag, .pc-tag {
+  text-transform: none; letter-spacing: 0;
+}
+.card h2 { font-size: 16px; font-weight: 650; color: var(--text); margin-bottom: 12px; display: flex; align-items: baseline; gap: 8px; }
+.card h2 .count { font-weight: 500; color: var(--muted); font-size: 15px; }
+.receipt-sub h3 { font-size: 15px; font-weight: 650; color: var(--text); }
+.bd-head { font-size: 13px; font-weight: 650; color: var(--text); }
+.bar-label { font-size: 13px; font-weight: 500; }
+.copy { font-size: 14px; font-weight: 600; color: var(--ink, var(--text)); }
+.tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--soft); border-color: transparent; color: var(--muted); }
+.pc-tag { font-size: 12px; }
+
+/* Surfaces: paper on stone, hierarchy by radius (22 sections · 14 controls · round chips) */
+.card { border-radius: var(--radius); box-shadow: var(--shadow); border: 0; padding: 20px; }
+.inp { border-radius: var(--r-ctl); background: var(--card); }
+.inp:focus { border-color: var(--ink, var(--text)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ink, var(--text)) 14%, transparent); }
+.btn { border-radius: var(--r-ctl); font-weight: 600; letter-spacing: -0.005em; }
+.btn.primary, .btn.venmo { box-shadow: none; }
+.btn.primary:not(:disabled):hover { filter: brightness(1.06); }
+.seg { border-radius: 16px; background: color-mix(in srgb, var(--text) 6%, transparent); }
+.seg button { border-radius: 12px; font-weight: 550; }
+.seg button.on { box-shadow: 0 1px 2px rgba(23, 32, 26, .1); }
+textarea.inp { font-family: var(--ui); font-size: 14px; }
+header.top { background: color-mix(in srgb, var(--bg) 86%, transparent); }
+:focus-visible { outline: 2.5px solid var(--ink, var(--text)); outline-offset: 2px; }
+
+/* Pick lists: no box around the list — each dish is its own tile on the table */
+.card.picks { background: transparent; box-shadow: none; padding: 4px 0 0; }
+.card.picks .card-title-row { padding: 0 4px; }
+.card.picks .list { gap: 8px; }
+.claim { border: 1.5px solid transparent; border-radius: 18px; background: var(--card); box-shadow: var(--shadow); }
+.claim.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 7%, var(--card)); box-shadow: none; }
+.claim-tap { padding: 14px 16px; min-height: 64px; }
+.claim-name { font-weight: 550; }
+.rcpt-head { padding: 18px 6px 4px; font-family: var(--display); font-size: 17px; font-weight: 650; letter-spacing: -0.015em; }
+
+/* Bottom bar sits like a folded check presenter */
+.bar { border-radius: 22px 22px 0 0; background: color-mix(in srgb, var(--card) 94%, transparent); box-shadow: 0 -1px 0 var(--line); }
+
+/* ---------- The stub: the one memorable object ---------- */
+.stub {
+  --notch: 7px;
+  position: relative;
+  background: var(--paper);
+  border-radius: 6px;
+  padding: 30px 24px 28px;
+  -webkit-mask:
+    radial-gradient(circle at 50% 0, #0000 var(--notch), #000 calc(var(--notch) + .5px)) top / 18px 51% repeat-x,
+    radial-gradient(circle at 50% 100%, #0000 var(--notch), #000 calc(var(--notch) + .5px)) bottom / 18px 51% repeat-x;
+          mask:
+    radial-gradient(circle at 50% 0, #0000 var(--notch), #000 calc(var(--notch) + .5px)) top / 18px 51% repeat-x,
+    radial-gradient(circle at 50% 100%, #0000 var(--notch), #000 calc(var(--notch) + .5px)) bottom / 18px 51% repeat-x;
+}
+.stub.hero { text-align: center; display: flex; flex-direction: column; gap: 14px; padding: 40px 24px 36px; }
+.home-hero h1 { margin: 4px 0 2px; }
+.home-hero > .muted { max-width: 30ch; margin: 0 auto; }
+.join-hero .invite-line { color: var(--muted); font-weight: 500; }
+.join-hero h1 { overflow-wrap: anywhere; }
+.join-hero .join-meta { padding-bottom: 14px; border-bottom: 1.5px dashed var(--line); margin-bottom: 4px; }
+
+.check-screen { gap: 18px; }
+.check-card.stub { display: flex; flex-direction: column; align-items: stretch; text-align: center; gap: 8px; padding: 30px 24px 26px; }
+.stub-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding-bottom: 16px; margin-bottom: 14px; border-bottom: 1.5px dashed var(--line); text-align: left; }
+.stub-title { font-family: var(--display); font-weight: 650; font-size: 17px; letter-spacing: -0.015em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stub-head .name-btn { color: var(--muted); font-weight: 500; font-size: 15px; flex: none; }
+.check-card .owe-line { font-size: 16px; font-weight: 550; color: var(--muted); margin: 0; }
+.check-card .huge { margin: 2px 0 4px; }
+.check-card .details-toggle { margin-top: 10px; padding: 14px 0 0; border: 0; border-top: 1.5px dashed var(--line); border-radius: 0; background: none; width: 100%; justify-content: center; }
+.check-card .bd { border-top: 0; border-bottom: 0; padding: 6px 0 0; text-align: left; }
+.check-actions { display: flex; flex-direction: column; gap: 10px; text-align: center; }
+.check-actions .venmo-to { margin-top: -2px; }
+.check-actions .zelle { background: var(--card); border-radius: var(--radius); padding: 16px; text-align: left; }
+
+/* Plus-one and seat picker in the new type */
+.plus1 { font-family: var(--ui); }
+.seats-row .seg { margin-top: 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}
+html, body { overflow-x: clip; }
+.rc-sum > span:first-child { display: flex; flex-direction: column; }
+.rc-by { font-weight: 400; }
+.rcpt-head .muted { font-family: var(--ui); font-weight: 500; letter-spacing: 0; }
