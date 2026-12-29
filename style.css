@@ -986,3 +986,20 @@ button.rp-select { width: 100%; border: 0; text-align: left; cursor: pointer; fo
 .claim.rlocked .claim-tap { cursor: default; }
 .receipt-total > span:first-child { font-family: var(--ui); font-size: 16px; font-weight: 600; letter-spacing: 0; align-self: center; min-width: 0; padding-right: 12px; }
 .receipt-total { align-items: center; }
+
+/* Swipe right: split with everyone */
+.swipe-all {
+  position: absolute; inset: 0 auto 1px 0; width: 100%; display: flex; align-items: center; gap: 8px;
+  padding-left: 22px; border: 0; background: var(--good); color: #fff; font: inherit; font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.swipe-all .ic { width: 19px; height: 19px; }
+.row.swipe.is-all .swipe-all { background: var(--muted); }
+.row.swipe .swipe-all { visibility: hidden; }
+.row.swipe.right .swipe-all { visibility: visible; }
+.row.swipe.right .swipe-del { visibility: hidden !important; }
+.row.swipe.full-r .swipe-all span { transform: scale(1.05); }
+.row.swipe.peek .swipe-face { transition: transform .45s var(--spring, ease); }
+.edit-switch { display: none; }
+.row.swipe { border-bottom: 1px solid var(--line); }
+.row.swipe .row-main { border-bottom: 0; }
+.swipe-del, .swipe-all { bottom: 0; }

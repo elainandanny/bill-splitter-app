@@ -133,6 +133,7 @@ const ICON = {
   camera: '<path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/>',
   clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
   message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
   receipt: '<path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8H8M16 12H8M13 16H8"/>',
   undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
@@ -869,7 +870,15 @@ const A = {
     render();
     if (await hostRpc('bill_clear_items', {})) offerUndo(`Cleared ${units.length} items`, () => restoreItems(units, claims));
   },
-  async everyone(d) {
+  async swipeEveryone(d) {
+    const g = groupByKey(d.key);
+    if (!g) return;
+    if (g.credit) { toast('Coupons are always taken off everyone'); return; }
+    await A.everyone(d, true);
+    const now = groupByKey(d.key);
+    if (now) offerUndo(now.splitAll ? `${now.name} split with everyone` : `${now.name} back to picks`, () => A.everyone(d, true));
+  },
+  async everyone(d, quiet = false) {
     const g = groupByKey(d.key);
     if (!g) return;
     if (!isOpen()) { toast('This bill is finalized'); return; }
@@ -878,7 +887,7 @@ const A = {
     for (const u of g.units) u.split_all = on;
     ui.flash = { attr: 'row', key: g.key };
     render();
-    toast(on ? `${g.name} is split with everyone` : `${g.name} is back to tap-to-claim`);
+    if (!quiet) toast(on ? `${g.name} is split with everyone` : `${g.name} is back to tap-to-claim`);
     await hostRpc('bill_add_items', { p_items: g.units });
   },
   pickSwatch(d) { saveAccent(d.color); },
@@ -1449,10 +1458,7 @@ function itemRow(g) {
           <button data-action="editQtyStep" data-step="-1" aria-label="Less">${ic('minus')}</button><b>${esc(ui.editQty)}</b><button data-action="editQtyStep" data-step="1" aria-label="More">${ic('plus')}</button>
         </div></div>
       </div>
-      ${g.price >= 0 ? `<label class="switch-row edit-switch">
-        <span>Split with everyone<br><span class="muted small">Shared dishes like appetizers or a pitcher</span></span>
-        <input type="checkbox" data-action="everyone" data-key="${esc(g.key)}" ${g.splitAll ? 'checked' : ''}>
-      </label>` : '<p class="muted small">Negative lines (coupons) are taken off everyone automatically.</p>'}
+      ${g.price < 0 ? '<p class="muted small">Negative lines (coupons) are taken off everyone automatically.</p>' : ''}
       <div class="btn-row"><button class="btn" data-action="cancelEdit">Cancel</button><button class="btn primary" data-action="saveEdit">Save</button></div>
     </div>`;
   }
@@ -1462,7 +1468,8 @@ function itemRow(g) {
     </button>`;
   if (!isOpen()) return `<div class="row" data-item="${esc(g.key)}">${main}</div>`;
   // Swipe left to show Delete; keep swiping to delete
-  return `<div class="row swipe" data-item="${esc(g.key)}">
+  return `<div class="row swipe ${g.splitAll ? 'is-all' : ''}" data-item="${esc(g.key)}" ${g.price < 0 ? 'data-noall="1"' : ''}>
+    ${g.price < 0 ? '' : `<button class="swipe-all" data-action="swipeEveryone" data-key="${esc(g.key)}" aria-label="${g.splitAll ? `Stop splitting ${esc(g.name)} with everyone` : `Split ${esc(g.name)} with everyone`}">${ic(g.splitAll ? 'user' : 'users')}<span>${g.splitAll ? 'Just picks' : 'Everyone'}</span></button>`}
     <button class="swipe-del" data-action="deleteGroup" data-key="${esc(g.key)}" aria-label="Delete ${esc(g.name)}">${ic('trash')}<span>Delete</span></button>
     <div class="swipe-face">${main}</div>
   </div>`;
@@ -1664,7 +1671,7 @@ function hostItems(c) {
   const cards = (multiReceipt() ? receiptMenu(adding === 'new' ? null : selRcpt(), 'pickRcpt') : '')
     + (adding ? addPanel() : c.receipts.filter((rc) => !multiReceipt() || rc.rec.id === selRcpt()).map((rc) => receiptCard(rc.rec, rc)).join(''));
   const tools = `${isOpen() && !multiReceipt() && !adding ? `<button class="btn full add-receipt" data-action="addReceipt">${ic('plus')} Add another receipt</button>` : ''}
-    <p class="hint center">Tap an item to edit it, change the quantity, or split it with everyone.</p>
+    ${S.items.length && isOpen() ? '<p class="hint center">Swipe right to split with everyone, left to delete. Tap to edit.</p>' : ''}
     ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}`;
   return `${finalBanner()}
   ${S.items.length || adding ? cards : scanCard + cards}
@@ -2201,6 +2208,8 @@ function render() {
 
   const swap = () => {
     $app.innerHTML = html;
+    if (SW.open && !document.contains(SW.open)) SW.open = null;
+    if (S.bill && isHost() && ui.tab === 'items' && !store.get('bs_swipe_peek')) setTimeout(swipePeek, 0);
     if (tabSwitch) {
       window.scrollTo(0, 0);
       // Glide the selected-tab pill from the old tab to the new one
@@ -2334,6 +2343,17 @@ document.addEventListener('touchend', endTouch, { passive: true });
 document.addEventListener('touchcancel', endTouch, { passive: true });
 
 /* ---------- events ---------- */
+// One-time peek so the host learns both swipes
+function swipePeek() {
+  if (store.get('bs_swipe_peek') || !isHost() || ui.tab !== 'items') return;
+  const row = document.querySelector('.row.swipe:not([data-noall])');
+  if (!row) return;
+  store.set('bs_swipe_peek', '1');
+  const f = row.querySelector('.swipe-face');
+  const step = (cls, x, t) => setTimeout(() => { row.classList.remove('right', 'peek'); if (cls) row.classList.add(cls, 'peek'); f.style.transform = x ? `translateX(${x}px)` : ''; }, t);
+  step('right', 84, 700); step(null, 0, 1500); step('peek', -84, 1900); step(null, 0, 2700);
+}
+
 /* ---------- swipe to delete (host item rows) ---------- */
 const SW = { el: null, face: null, x0: 0, y0: 0, dx: 0, base: 0, on: false, moved: false, open: null };
 const REVEAL = 92;
@@ -2341,16 +2361,16 @@ function swipeClose(except) {
   if (SW.open && SW.open !== except) {
     const f = SW.open.querySelector('.swipe-face');
     if (f) { f.style.transition = ''; f.style.transform = ''; }
-    SW.open.classList.remove('open');
+    SW.open.classList.remove('open', 'right', 'full', 'full-r');
     SW.open = null;
   }
 }
 document.addEventListener('pointerdown', (e) => {
   const face = e.target.closest('.swipe-face');
-  if (!face) { if (SW.open && !e.target.closest('.swipe-del')) swipeClose(); return; }
+  if (!face) { if (SW.open && !e.target.closest('.swipe-del, .swipe-all')) swipeClose(); return; }
   const row = face.parentElement;
   swipeClose(row);
-  Object.assign(SW, { el: row, face, x0: e.clientX, y0: e.clientY, dx: 0, base: row.classList.contains('open') ? -REVEAL : 0, on: false, moved: false });
+  Object.assign(SW, { el: row, face, x0: e.clientX, y0: e.clientY, dx: 0, base: row.classList.contains('open') ? (row.classList.contains('right') ? REVEAL : -REVEAL) : 0, on: false, moved: false });
 }, { passive: true });
 document.addEventListener('pointermove', (e) => {
   if (!SW.el) return;
@@ -2363,9 +2383,12 @@ document.addEventListener('pointermove', (e) => {
     SW.el.classList.add('swiping');
   }
   const w = SW.el.offsetWidth;
-  SW.dx = Math.min(0, Math.max(-w, SW.base + dx));
+  const maxR = SW.el.dataset.noall ? 24 : w; // coupons: just a little give
+  SW.dx = Math.min(maxR, Math.max(-w, SW.base + dx));
   SW.face.style.transform = `translateX(${SW.dx}px)`;
+  SW.el.classList.toggle('right', SW.dx > 0);
   SW.el.classList.toggle('full', SW.dx < -w * 0.6);
+  SW.el.classList.toggle('full-r', SW.dx > w * 0.45);
 }, { passive: true });
 function swipeEnd() {
   if (!SW.el) return;
@@ -2375,15 +2398,23 @@ function swipeEnd() {
   row.classList.remove('swiping');
   face.style.transition = '';
   if (dx < -w * 0.6) {
-    // Full swipe: slide away, then delete (Undo bar appears)
+    // Full swipe left: slide away, then delete (Undo bar appears)
     face.style.transform = `translateX(${-w}px)`;
     row.classList.add('gone');
     setTimeout(() => A.deleteGroup({ key: row.dataset.item }).catch(showErr), 180);
+  } else if (dx > w * 0.45 && !row.dataset.noall) {
+    // Full swipe right: switch "split with everyone", then spring back
+    face.style.transform = `translateX(${w}px)`;
+    setTimeout(() => A.swipeEveryone({ key: row.dataset.item }).catch(showErr), 160);
   } else if (dx < -REVEAL / 2) {
     face.style.transform = `translateX(${-REVEAL}px)`;
-    row.classList.add('open'); SW.open = row;
+    row.classList.remove('right'); row.classList.add('open'); SW.open = row;
+  } else if (dx > REVEAL / 2 && !row.dataset.noall) {
+    face.style.transform = `translateX(${REVEAL + 28}px)`;
+    row.classList.add('open', 'right'); SW.open = row;
   } else {
-    face.style.transform = ''; row.classList.remove('open', 'full');
+    if (dx > 0 && row.dataset.noall) toast('Coupons are always taken off everyone');
+    face.style.transform = ''; row.classList.remove('open', 'full', 'right', 'full-r');
     if (SW.open === row) SW.open = null;
   }
 }
