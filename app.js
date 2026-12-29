@@ -53,7 +53,7 @@ const ui = {
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
   expanded: new Set(), renaming: null, renameText: '', focusTitle: false,
   view: 'home', dupOf: null, merging: false, hideCheck: false,
-  drafts: {}, importTarget: 'new', joinSeats: 1, rcpt: 'main', rcptView: 'all', adding: null,
+  drafts: {}, importTarget: 'new', joinSeats: 1, rcpt: 'main', rcptView: 'auto', adding: null, rpOpen: false,
 };
 const pendingBillDeletes = new Set();
 
@@ -901,6 +901,13 @@ const A = {
   setTarget(d) { ui.importTarget = d.rid; render(); },
   pickRcpt(d) { ui.rcpt = d.rid; render(); },
   viewRcpt(d) { ui.rcptView = d.rid; render(); },
+  rpToggle(d) { ui.rpOpen = ui.rpOpen === d.act ? false : d.act; render(); },
+  rpPick(d) {
+    ui.rpOpen = false;
+    if (d.act === 'pickRcpt') { ui.rcpt = d.rid; ui.adding = null; } else ui.rcptView = d.rid;
+    render();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  },
   addReceipt() {
     if (!editable()) return;
     ui.adding = 'new'; ui.importTarget = 'new'; ui.manualPaste = false;
@@ -1086,21 +1093,33 @@ const A = {
   checkNew(d) {
     const me = personOf(S.meId);
     markSeen();
-    if (multiReceipt()) ui.rcptView = d.rid || 'all';
+    if (multiReceipt()) ui.rcptView = d.rid && d.rid !== 'all' ? d.rid : 'auto';
     if (me?.done) setPersonFlags(me.id, { done: false });
     render();
     toast('Tap anything you had, then I’m done');
   },
   dismissNew() { markSeen(); render(); },
-  reviewRcpt(d) {
-    const on = !reviewed(d.rid);
-    setReviewed(d.rid, on);
-    if (on) {
-      const next = receipts().find((r) => !reviewed(r.id));
-      if (viewRcpt() !== 'all' && next) { ui.rcptView = next.id; window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`Checked — next up: ${receiptLabel(next)}`); }
-      else toast(next ? `${receiptLabel(recById(d.rid))} checked` : 'All receipts checked — tap I’m done');
-    }
+  goNext() { const n = nextUnreviewed(viewRcpt()); if (n) { ui.rcptView = n.id; window.scrollTo({ top: 0, behavior: 'smooth' }); render(); } },
+  // "Done with this receipt": tick it and go to the next unfinished one
+  reviewRcpt() {
+    const cur = viewRcpt();
+    if (cur !== 'all') setReviewed(cur, true);
+    const next = nextUnreviewed(cur);
+    if (next) { ui.rcptView = next.id; window.scrollTo({ top: 0, behavior: 'smooth' }); toast(`Next: ${receiptLabel(next)}`); }
     render();
+  },
+  // On the last receipt the same button finishes the whole bill
+  finishAll() {
+    const cur = viewRcpt();
+    if (cur !== 'all') setReviewed(cur, true);
+    const left = receipts().filter((r) => !reviewed(r.id));
+    const me = personOf(S.meId);
+    if (!me) return;
+    ui.expanded.clear(); markSeen();
+    setPersonFlags(me.id, { done: true });
+    ui.rcptView = 'auto';
+    if (left.length) offerUndo(`Done — you skipped ${left.map((r) => receiptLabel(r)).join(', ')}`, () => setPersonFlags(me.id, { done: false }));
+    else toast('You’re all set');
   },
   toggleDone() {
     const me = personOf(S.meId);
@@ -1471,22 +1490,30 @@ function newReceiptObj() {
 }
 const importShown = () => (ui.importOpen === null ? !S.items.length : ui.importOpen);
 
-// One small picker instead of a long row: the phone's own list opens on tap
+// One small picker: tap to open a short list (friends see a green check on receipts they've finished)
 function receiptMenu(sel, action, withAll) {
   if (!multiReceipt()) return '';
   const c = calc();
   const tot = (id) => c.receipts.find((x) => x.rec.id === id)?.total || 0;
   const rs = receipts();
-  const opt = (id, label) => `<option value="${id}" ${sel === id ? 'selected' : ''}>${esc(label)}</option>`;
-  return `<div class="rcpt-pick">
-    <label class="rp-select">${ic('receipt')}
-      <select data-rsel="${action}" aria-label="Choose a receipt">
-        ${sel === null ? '<option value="" selected disabled>New receipt</option>' : ''}
-        ${withAll ? opt('all', allLabel(rs)) : ''}
-        ${rs.map((r) => opt(r.id, `${action === 'viewRcpt' && !isHost() && reviewed(r.id) ? '✓ ' : ''}${receiptLabel(r)} · ${money(tot(r.id))}`)).join('')}
-      </select>${ic('chevdown', 'sel-ic')}
-    </label>
-    ${action === 'pickRcpt' && isOpen() ? `<button class="btn rp-add" data-action="addReceipt" aria-label="Add another receipt">${ic('plus')} Receipt</button>` : ''}
+  const guest = action === 'viewRcpt' && !isHost();
+  const cur = sel === null ? 'New receipt' : sel === 'all' ? allLabel(rs) : receiptLabel(recById(sel));
+  const curDone = guest && sel && sel !== 'all' && reviewed(sel);
+  const item = (id, label, sub, mark) => `<button class="rp-item ${sel === id ? 'on' : ''}" role="option" aria-selected="${sel === id}" data-action="rpPick" data-act="${action}" data-rid="${id}">
+      ${mark === undefined ? '' : `<span class="rp-mark ${mark ? 'done' : ''}">${mark ? ic('check') : ''}</span>`}
+      <span class="rp-text"><span class="rp-name">${esc(label)}</span>${sub ? `<span class="rp-sub">${sub}</span>` : ''}</span>
+    </button>`;
+  return `<div class="rcpt-pick ${ui.rpOpen === action ? 'open' : ''}" data-stop>
+    <div class="rp-row">
+      <button class="rp-select" data-action="rpToggle" data-act="${action}" aria-expanded="${ui.rpOpen === action}">
+        ${curDone ? `<span class="rp-mark done">${ic('check')}</span>` : ic('receipt')}<span class="rp-cur">${esc(cur)}</span>${ic('chevdown', 'sel-ic')}
+      </button>
+      ${action === 'pickRcpt' && isOpen() ? `<button class="btn rp-add" data-action="addReceipt" aria-label="Add another receipt">${ic('plus')} Receipt</button>` : ''}
+    </div>
+    ${ui.rpOpen === action ? `<div class="rp-list" role="listbox">
+      ${withAll ? item('all', 'All receipts', guest ? `${reviewCount()} of ${rs.length} done` : `${rs.length} receipts`, guest ? undefined : undefined) : ''}
+      ${rs.map((r) => item(r.id, receiptLabel(r), `${money(tot(r.id))} · paid by ${esc(nameOf(payerOf(r)))}`, guest ? reviewed(r.id) : undefined)).join('')}
+    </div>` : ''}
   </div>`;
 }
 // Friends tick off each receipt once they've gone through it. Stored per phone, with the items it had,
@@ -1507,11 +1534,20 @@ function setReviewed(rid, on) {
 const reviewCount = () => receipts().filter((r) => reviewed(r.id)).length;
 function allLabel(rs) {
   if (isHost()) return `All receipts (${rs.length})`;
-  return `All receipts · ${reviewCount()} of ${rs.length} checked`;
+  return `All receipts · ${reviewCount()} of ${rs.length} done`;
 }
 
 const selRcpt = () => (receipts().some((r) => r.id === ui.rcpt) ? ui.rcpt : MAIN);
-const viewRcpt = () => (ui.rcptView !== 'all' && receipts().some((r) => r.id === ui.rcptView) && multiReceipt() ? ui.rcptView : 'all');
+function viewRcpt() {
+  if (!multiReceipt()) return 'all';
+  if (ui.rcptView === 'auto') {
+    const me = personOf(S.meId);
+    if (isHost() || !me || me.done || !isOpen()) return 'all';
+    return (receipts().find((r) => !reviewed(r.id)) || receipts()[receipts().length - 1]).id;
+  }
+  return ui.rcptView !== 'all' && receipts().some((r) => r.id === ui.rcptView) ? ui.rcptView : 'all';
+}
+const nextUnreviewed = (except) => receipts().find((r) => r.id !== except && !reviewed(r.id));
 
 function payerSelect(rec) {
   const pid = payerOf(rec);
@@ -1621,11 +1657,11 @@ function accentCard() {
 }
 
 // Inserts "Drinks · paid by Mike" headings between receipts (only when there's more than one)
-function withHeads(gs, row, review = false) {
+function withHeads(gs, row, review = false, noFoot = false) {
   if (!multiReceipt()) return gs.map(row).join('');
   let last = null;
   const foot = (rid) => {
-    if (!review) return '';
+    if (!review || noFoot) return '';
     const on = reviewed(rid);
     return `<button class="rcpt-check ${on ? 'on' : ''}" data-action="reviewRcpt" data-rid="${rid}" aria-pressed="${on}">${ic('check')} ${on ? `Checked ${esc(receiptLabel(recById(rid)))}` : `I’ve checked ${esc(receiptLabel(recById(rid)))}`}</button>`;
   };
@@ -1944,8 +1980,9 @@ function viewGuest() {
       <section class="card picks ${done ? 'locked' : ''}">${receiptMenu(viewRcpt(), 'viewRcpt', true)}<div class="list">${(() => {
         const gs = viewRcpt() === 'all' ? groups() : groups().filter((g) => g.rid === viewRcpt());
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
-        return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx }), !done && isOpen()) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
+        return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx }), !done && isOpen(), true) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
       })()}</div></section>
+      ${multiReceipt() && isOpen() && !done && nextUnreviewed(viewRcpt()) ? `<button class="btn ghost full small early-done" data-action="finishAll">I’m done with everything</button>` : ''}
       <div class="btn-row person-tools">
         ${hasPicks && !done ? `<button class="btn ghost small" data-action="resetMine">${ic('undo')} Start over</button>` : ''}
         <button class="btn ghost small" data-action="notMe">Not ${esc(me.name)}?</button>
@@ -1953,12 +1990,27 @@ function viewGuest() {
       ${done ? '' : '<p class="hint center">When you’ve picked everything, tap I’m done. Keep this page open — that’s where you’ll pay.</p>'}
     </main>
     <footer class="bar">
-      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : r.paid > 0 ? `you paid ${money(r.paid)} · ${r.net >= 0 ? `owe ${money(r.net)}` : `get back ${money(-r.net)}`}` : multiReceipt() && isOpen() ? `${reviewCount()} of ${receipts().length} receipts checked` : 'incl. tax & tip'}</div></div>
+      <div class="bar-left"><div class="bar-label">Your total so far</div>${numEl('mine', r.total, 'bar-value')}<div class="bar-sub">${done ? `<span class="good-text">${ic('check')} You’re done</span>` : multiReceipt() && isOpen() ? stepLabel() : r.paid > 0 ? `you paid ${money(r.paid)} · ${r.net >= 0 ? `owe ${money(r.net)}` : `get back ${money(-r.net)}`}` : 'incl. tax & tip'}</div></div>
       ${!S.items.length ? '<button class="btn cta" disabled>Waiting for items</button>'
         : done ? ctaBtn(`${ic('pencil')} Edit picks`, 'toggleDone', 'outline')
+        : multiReceipt() && isOpen() ? stepCta()
         : hasPicks || r.lines.length ? ctaBtn(`${ic('check')} I’m done`, 'toggleDone')
         : ctaBtn('I didn’t order anything', 'toggleDone', 'outline')}
     </footer>`;
+}
+
+// Multi-receipt friends: one button that always says what it does
+function stepLabel() {
+  const rs = receipts(); const cur = viewRcpt();
+  if (cur === 'all') return `${reviewCount()} of ${rs.length} receipts done`;
+  return `Receipt ${rs.findIndex((r) => r.id === cur) + 1} of ${rs.length}`;
+}
+function stepCta() {
+  const cur = viewRcpt();
+  const next = nextUnreviewed(cur);
+  if (cur === 'all') return next ? ctaBtn(`Next: ${esc(receiptLabel(next))}`, 'goNext', 'primary trunc') : ctaBtn(`${ic('check')} I’m done`, 'finishAll');
+  if (!next) return ctaBtn(`${ic('check')} I’m done`, 'finishAll');
+  return reviewed(cur) ? ctaBtn(`Next: ${esc(receiptLabel(next))}`, 'goNext', 'primary trunc') : ctaBtn(`${ic('check')} Done with this receipt`, 'reviewRcpt');
 }
 
 /* ---------- auto-finalize ---------- */
@@ -2243,6 +2295,7 @@ document.addEventListener('touchcancel', endTouch, { passive: true });
 
 /* ---------- events ---------- */
 document.addEventListener('click', (e) => {
+  if (ui.rpOpen && !e.target.closest('.rcpt-pick')) { ui.rpOpen = false; render(); return; }
   const el = e.target.closest('[data-action],[data-stop]');
   if (!el || !el.dataset.action) return;
   const fn = A[el.dataset.action];
