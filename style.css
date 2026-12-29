@@ -906,3 +906,23 @@ html, body { overflow-x: clip; }
 .rp-select .sel-ic { position: absolute; right: 14px; width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
 .rp-add { flex: none; min-height: 48px; padding: 0 14px; }
 .rp-add .ic { width: 16px; height: 16px; }
+
+/* Adding a receipt: ChatGPT first, typing as the alternative */
+.add-panel h2 .ic { width: 18px; height: 18px; color: var(--ink, var(--muted)); }
+.add-panel .receipt-top h2 { margin: 0; display: flex; align-items: center; gap: 8px; }
+.or-row { display: flex; align-items: center; gap: 12px; margin: 16px 0 12px; color: var(--muted); font-size: 13px; }
+.or-row::before, .or-row::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.scan-more { margin-top: 8px; width: 100%; }
+.empty-state .btn { margin-top: 8px; }
+
+/* Friends: checked receipts */
+.rcpt-head.checked > span:first-child { color: var(--good); display: inline-flex; align-items: center; gap: 6px; }
+.rh-check { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--good); color: #fff; align-items: center; justify-content: center; }
+.rh-check .ic { width: 13px; height: 13px; }
+.rcpt-check {
+  display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 50px; margin: 2px 0 10px;
+  border-radius: var(--r-ctl); border: 1.5px dashed color-mix(in srgb, var(--good) 55%, var(--line)); background: transparent;
+  color: var(--good); font: inherit; font-weight: 600; font-size: 15px; cursor: pointer;
+}
+.rcpt-check .ic { width: 16px; height: 16px; }
+.rcpt-check.on { border-style: solid; border-color: transparent; background: var(--good-bg); }
