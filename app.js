@@ -906,6 +906,8 @@ const A = {
     const rec = newReceiptObj();
     S.receipts.push(rec);
     ui.rcpt = rec.id;
+    const pause = S.bill.auto_finalize !== false;
+    if (pause) { S.bill.auto_finalize = false; cancelAuto(); updateBill({ auto_finalize: false }); toast('Auto-send paused while you add receipts'); }
     render();
     const el = document.querySelector(`[data-receipt="${rec.id}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -966,6 +968,7 @@ const A = {
       S.receipts.push(rec);
       if (!(await hostRpc('bill_save_receipt', { p_r: rec }))) { S.receipts = S.receipts.filter((x) => x.id !== rec.id); render(); return; }
       rid = rec.id;
+      if (S.bill.auto_finalize !== false) { S.bill.auto_finalize = false; cancelAuto(); updateBill({ auto_finalize: false }); }
     }
     ui.rcpt = rid;
     const start = S.items.length;
@@ -989,6 +992,15 @@ const A = {
   // Tax, tip, fees
   setOpt(d) { if (!editable()) return; recUpdate(d.rid, { [d.key]: d.val }); },
   setTip(d) { if (!editable()) return; recUpdate(d.rid, { tip_type: 'percent', tip_value: num(d.pct) }); },
+  async setAuto(d) {
+    if (!isOpen()) return;
+    const on = d?.on !== undefined ? d.on === 'true' : S.bill.auto_finalize === false;
+    S.bill.auto_finalize = on;
+    if (!on) cancelAuto();
+    render();
+    if (await updateBill({ auto_finalize: on })) toast(on ? 'Totals go out 30 seconds after everyone’s done' : 'Auto-send is off — tap Finalize when you’re ready');
+  },
+  autoOff() { return A.setAuto({ on: 'false' }); },
   toggleRounding() { if (!editable()) return; updateBill({ rounding: S.bill.rounding === 'person' ? 'none' : 'person' }); },
 
   // People and claims
@@ -1057,11 +1069,20 @@ const A = {
   },
   resetMine() { return clearPicks(S.meId); },
   resetPerson() { return clearPicks(ui.activePerson); },
+  checkNew(d) {
+    const me = personOf(S.meId);
+    markSeen();
+    if (multiReceipt()) ui.rcptView = d.rid || 'all';
+    if (me?.done) setPersonFlags(me.id, { done: false });
+    render();
+    toast('Tap anything you had, then I’m done');
+  },
+  dismissNew() { markSeen(); render(); },
   toggleDone() {
     const me = personOf(S.meId);
     if (!me) return;
     const done = !me.done;
-    if (done) ui.expanded.clear();
+    if (done) { ui.expanded.clear(); markSeen(); }
     setPersonFlags(me.id, { done });
     toast(done ? 'You’re all set' : 'Picks unlocked — tap away');
   },
@@ -1717,6 +1738,10 @@ function hostTotals(c) {
     ${S.people.length ? `<div class="sum muted"><span>Covered by everyone</span><span>${money(c.collected)}</span></div>` : ''}
     ${c.unassigned.length ? `<div class="alert">Nobody picked: ${groups().map((g) => [g, groupShares(g).open]).filter(([, o]) => o).map(([g, o]) => `${o > 1 ? o + '× ' : ''}${esc(g.name)}`).join(', ')}${gap > 0 ? ` (${money(gap)} with tax & tip)` : ''}</div>` : ''}
   </section>
+  ${isOpen() ? `<label class="switch-row card auto-row">
+      <span>Send totals automatically<br><span class="muted small">30 seconds after everyone taps done and every item is picked. Turn off while you’re still adding receipts.</span></span>
+      <input type="checkbox" data-action="setAuto" ${S.bill.auto_finalize !== false ? 'checked' : ''}>
+    </label>` : ''}
   <section class="card"><h2>Each person${!final && guests ? ` <span class="count">${doneCount} of ${guests} done</span>` : ''}</h2>${rows || '<p class="empty">No one has joined yet.</p>'}</section>
   ${final ? '' : '<p class="hint center">When you tap Finalize, everyone’s screen switches to their final total with Venmo and Zelle buttons.</p>'}`;
 }
@@ -1841,7 +1866,7 @@ function viewGuest() {
     </div></header>
     <main>
       ${ui.renaming === me.id ? renameBox() : `<p class="lead">Hi <button class="name-btn" data-action="renameStart" data-id="${me.id}">${esc(me.name)}${plusTag(me.id)} ${ic('pencil')}</button>${done ? '' : '<br>Tap everything you had. Shared something? Tap it too and it splits.'}</p>`}
-      ${autoBanner() || (done ? `<section class="done-banner">
+      ${done && newItemsBanner() ? newItemsBanner() : autoBanner() || (done ? `<section class="done-banner">
         <span class="done-ic">${ic('check')}</span>
         <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div></div>
       </section>` : '')}
@@ -1873,7 +1898,7 @@ let autoTimer = null;
 let autoTick = null;
 function readyToFinalize(c = calc()) {
   const guests = S.people.filter((p) => !p.is_host);
-  return isOpen() && S.items.length > 0 && c.unassigned.length === 0 && guests.length > 0 && guests.every((p) => p.done);
+  return isOpen() && S.bill.auto_finalize !== false && S.items.length > 0 && c.unassigned.length === 0 && guests.length > 0 && guests.every((p) => p.done);
 }
 // Called after every data refresh: starts, resets or cancels the one-minute countdown
 function checkAutoFinalize() {
@@ -1928,13 +1953,37 @@ async function tryAutoFinalize() {
   if (data === 0 && isHost()) afterFinalize(true);
   refreshSoon();
 }
+// Items a friend hasn't seen yet (added after they tapped done)
+const seenKey = () => `bs_seen_${S.billId}_${S.meId}`;
+function markSeen() { store.set(seenKey(), JSON.stringify(S.items.map((i) => i.id))); }
+function unseenItems() {
+  let seen = null;
+  try { seen = JSON.parse(store.get(seenKey()) || 'null'); } catch { seen = null; }
+  if (!seen) { markSeen(); return []; }
+  const s = new Set(seen);
+  return S.items.filter((i) => !s.has(i.id) && !i.split_all && !isCredit(i));
+}
+function newItemsBanner() {
+  const fresh = unseenItems();
+  if (!fresh.length) return '';
+  const rids = [...new Set(fresh.map((i) => receiptOf(i).id))];
+  const names = [...new Set(fresh.map((i) => i.name.trim()))];
+  const where = multiReceipt() && rids.some((id) => id !== MAIN) ? `the ${rids.map((id) => receiptLabel(recById(id))).join(' and ')} receipt`
+    : names.length <= 2 ? names.join(' and ') : `${names.slice(0, 2).join(', ')} and ${names.length - 2} more`;
+  return `<section class="new-banner">
+    <span class="done-ic">${ic('plus')}</span>
+    <div><div class="done-title">New items added</div><div class="done-sub">${esc(hostName())} added ${esc(where)}. Did you have any of it?</div></div>
+    <div class="new-btns"><button class="btn small primary" data-action="checkNew" data-rid="${rids.length === 1 ? rids[0] : 'all'}">Check</button><button class="btn small ghost" data-action="dismissNew">No</button></div>
+  </section>`;
+}
+
 function autoBanner() {
   if (!ui.autoAt || !isOpen()) return '';
   const s = Math.max(0, Math.ceil((ui.autoAt - Date.now()) / 1000));
   return `<section class="auto-banner">
     <span class="auto-ring"></span>
     <div class="auto-text"><div class="done-title">Everyone’s done</div><div class="done-sub">Sending totals in <b id="autoCount">${clock(s)}</b> unless something changes</div></div>
-    ${isHost() ? '<button class="btn small primary" data-action="finalize">Now</button>' : ''}
+    ${isHost() ? '<div class="auto-btns"><button class="btn small ghost" data-action="autoOff">Wait</button><button class="btn small primary" data-action="finalize">Send now</button></div>' : ''}
   </section>`;
 }
 

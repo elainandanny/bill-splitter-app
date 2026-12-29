@@ -873,3 +873,13 @@ html, body { overflow-x: clip; }
 .rcpt-tab.on .rt-name { color: var(--ink, var(--text)); }
 .rcpt-tab.add { align-items: center; justify-content: center; min-width: 52px; color: var(--muted); border: 1.5px dashed var(--line); background: transparent; box-shadow: none; }
 .rcpt-tab.add .ic { width: 20px; height: 20px; }
+
+/* New items added after a friend tapped done */
+.new-banner { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; align-items: center; background: var(--card); border: 1.5px solid var(--primary); border-radius: var(--radius); padding: 16px 18px; animation: rise .5s var(--spring) both; }
+.new-banner .done-ic { background: var(--primary); color: var(--on-primary); }
+.new-banner .done-title { color: var(--text); }
+.new-banner .done-sub { color: var(--muted); }
+.new-btns { grid-column: 2; display: flex; gap: 8px; margin-top: 6px; }
+.new-btns .btn { flex: 1; }
+.auto-btns { display: flex; gap: 6px; flex: none; }
+.auto-row.card { display: flex; align-items: center; justify-content: space-between; gap: 14px; }

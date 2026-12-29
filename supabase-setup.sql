@@ -444,6 +444,9 @@ begin
   delete from bill_people where id = p_person and bill_id = p_bill;
 end $$;
 
+-- The host can turn auto-send off for a bill (e.g. while still adding receipts)
+alter table public.bill_bills add column if not exists auto_finalize boolean not null default true;
+
 -- Coupons / negative lines are shared by everyone, so they never block auto-finalize
 create or replace function public.bill_try_finalize(p_bill text) returns int
 language plpgsql security definer set search_path = public as $$
@@ -451,6 +454,7 @@ declare b bill_bills; wait int;
 begin
   select * into b from bill_bills where id = p_bill for update;
   if not found or b.status <> 'open' then return -1; end if;
+  if not b.auto_finalize then return -1; end if;
   if not exists (select 1 from bill_items where bill_id = p_bill) then return -1; end if;
   if exists (select 1 from bill_items i where i.bill_id = p_bill and not i.split_all and i.price >= 0
              and not exists (select 1 from bill_claims c where c.item_id = i.id)) then return -1; end if;
@@ -511,7 +515,7 @@ declare new_payer uuid;
 begin
   perform bill_check_host(p_bill, p_key);
   if not bill_is_open(p_bill)
-     and exists (select 1 from jsonb_object_keys(p_patch) k where k not in ('status', 'title', 'accent', 'receipt_name')) then
+     and exists (select 1 from jsonb_object_keys(p_patch) k where k not in ('status', 'title', 'accent', 'receipt_name', 'auto_finalize')) then
     raise exception 'Reopen the bill to make changes';
   end if;
   if p_patch ? 'payer_id' then
@@ -534,7 +538,8 @@ begin
     rounding   = coalesce(p_patch->>'rounding', rounding),
     status     = coalesce(p_patch->>'status', status),
     receipt_name = case when p_patch ? 'receipt_name' then left(coalesce(p_patch->>'receipt_name', ''), 60) else receipt_name end,
-    payer_id   = case when p_patch ? 'payer_id' then new_payer else payer_id end
+    payer_id   = case when p_patch ? 'payer_id' then new_payer else payer_id end,
+    auto_finalize = coalesce((p_patch->>'auto_finalize')::boolean, auto_finalize)
   where id = p_bill;
 end $$;
 
