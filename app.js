@@ -1447,17 +1447,22 @@ function newReceiptObj() {
 }
 const importShown = () => (ui.importOpen === null ? !S.items.length : ui.importOpen);
 
-// A row of receipt names; tapping one shows just that receipt
+// One small picker instead of a long row: the phone's own list opens on tap
 function receiptMenu(sel, action, withAll) {
   if (!multiReceipt()) return '';
   const c = calc();
   const tot = (id) => c.receipts.find((x) => x.rec.id === id)?.total || 0;
-  const btn = (id, label, sub) => `<button class="rcpt-tab ${sel === id ? 'on' : ''}" role="tab" aria-selected="${sel === id}" data-action="${action}" data-rid="${id}"><span class="rt-name">${esc(label)}</span>${sub ? `<span class="rt-sub">${sub}</span>` : ''}</button>`;
-  return `<nav class="rcpt-menu" role="tablist" aria-label="Receipts">
-    ${withAll ? btn('all', 'All', `${receipts().length} receipts`) : ''}
-    ${receipts().map((r) => btn(r.id, receiptLabel(r), money(tot(r.id)))).join('')}
-    ${action === 'pickRcpt' && isOpen() ? `<button class="rcpt-tab add" data-action="addReceipt" aria-label="Add another receipt">${ic('plus')}</button>` : ''}
-  </nav>`;
+  const rs = receipts();
+  const opt = (id, label) => `<option value="${id}" ${sel === id ? 'selected' : ''}>${esc(label)}</option>`;
+  return `<div class="rcpt-pick">
+    <label class="rp-select">${ic('receipt')}
+      <select data-rsel="${action}" aria-label="Choose a receipt">
+        ${withAll ? opt('all', `All receipts (${rs.length})`) : ''}
+        ${rs.map((r) => opt(r.id, `${receiptLabel(r)} · ${money(tot(r.id))}`)).join('')}
+      </select>${ic('chevdown', 'sel-ic')}
+    </label>
+    ${action === 'pickRcpt' && isOpen() ? `<button class="btn rp-add" data-action="addReceipt" aria-label="Add another receipt">${ic('plus')} Receipt</button>` : ''}
+  </div>`;
 }
 const selRcpt = () => (receipts().some((r) => r.id === ui.rcpt) ? ui.rcpt : MAIN);
 const viewRcpt = () => (ui.rcptView !== 'all' && receipts().some((r) => r.id === ui.rcptView) && multiReceipt() ? ui.rcptView : 'all');
@@ -2198,6 +2203,11 @@ document.addEventListener('input', (e) => {
   else if (m) ui[m] = e.target.value;
 });
 document.addEventListener('change', (e) => {
+  if (e.target.dataset?.rsel) {
+    if (e.target.dataset.rsel === 'pickRcpt') ui.rcpt = e.target.value; else ui.rcptView = e.target.value;
+    render();
+    return;
+  }
   if (e.target.dataset?.payer) {
     if (!editable()) { render(); return; }
     recUpdate(e.target.dataset.payer, { payer_id: e.target.value || null });

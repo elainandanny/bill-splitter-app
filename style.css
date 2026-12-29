@@ -883,3 +883,26 @@ html, body { overflow-x: clip; }
 .new-btns .btn { flex: 1; }
 .auto-btns { display: flex; gap: 6px; flex: none; }
 .auto-row.card { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+
+/* Header titles match "Split it." */
+.title, .title-input, .stub-title { font-family: var(--money); font-weight: 400; letter-spacing: -0.01em; }
+.title { font-size: 32px; }
+.title-input { font-size: 30px; }
+.stub-title { font-size: 22px; }
+
+/* Receipt picker: one compact control */
+.rcpt-menu { display: none; }
+.rcpt-pick { display: flex; gap: 8px; margin: 0 0 12px; }
+.card.picks .rcpt-pick { margin-top: 4px; }
+.rp-select {
+  position: relative; flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px;
+  min-height: 48px; padding: 0 40px 0 14px; border-radius: var(--r-ctl); background: var(--card); box-shadow: var(--shadow);
+}
+.rp-select > .ic:first-child { width: 18px; height: 18px; color: var(--ink, var(--muted)); flex: none; }
+.rp-select select {
+  appearance: none; -webkit-appearance: none; flex: 1; min-width: 0; height: 48px; border: 0; background: transparent;
+  font: inherit; font-size: 16px; font-weight: 600; color: var(--text); text-overflow: ellipsis; cursor: pointer;
+}
+.rp-select .sel-ic { position: absolute; right: 14px; width: 18px; height: 18px; color: var(--muted); pointer-events: none; }
+.rp-add { flex: none; min-height: 48px; padding: 0 14px; }
+.rp-add .ic { width: 16px; height: 16px; }
