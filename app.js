@@ -53,7 +53,7 @@ const ui = {
   qrOpen: false, busy: false, previewAccent: null, accentHex: '', moreOpen: false,
   expanded: new Set(), renaming: null, renameText: '', focusTitle: false,
   view: 'home', dupOf: null, merging: false, hideCheck: false,
-  drafts: {}, importTarget: 'new', joinSeats: 1,
+  drafts: {}, importTarget: 'new', joinSeats: 1, rcpt: 'main', rcptView: 'all',
 };
 const pendingBillDeletes = new Set();
 
@@ -899,10 +899,13 @@ const A = {
     if (t) { t.focus(); t.select(); }
   },
   setTarget(d) { ui.importTarget = d.rid; render(); },
+  pickRcpt(d) { ui.rcpt = d.rid; render(); },
+  viewRcpt(d) { ui.rcptView = d.rid; render(); },
   async addReceipt() {
     if (!editable()) return;
     const rec = newReceiptObj();
     S.receipts.push(rec);
+    ui.rcpt = rec.id;
     render();
     const el = document.querySelector(`[data-receipt="${rec.id}"]`);
     el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -917,12 +920,14 @@ const A = {
     const ids = new Set(units.map((u) => u.id));
     const claims = S.claims.filter((c) => ids.has(c.item_id));
     S.receipts = S.receipts.filter((r) => r.id !== rec.id);
+    if (ui.rcpt === rec.id) ui.rcpt = MAIN;
+    if (ui.rcptView === rec.id) ui.rcptView = 'all';
     S.items = S.items.filter((i) => !ids.has(i.id));
     S.claims = S.claims.filter((c) => !ids.has(c.item_id));
     render();
     if (!(await hostRpc('bill_delete_receipt', { p_id: rec.id }))) return;
     offerUndo(`Removed ${receiptLabel(rec) || 'receipt'}`, async () => {
-      S.receipts.push(rec); render();
+      S.receipts.push(rec); ui.rcpt = rec.id; render();
       if (await hostRpc('bill_save_receipt', { p_r: rec })) await restoreItems(units, claims);
     });
   },
@@ -962,6 +967,7 @@ const A = {
       if (!(await hostRpc('bill_save_receipt', { p_r: rec }))) { S.receipts = S.receipts.filter((x) => x.id !== rec.id); render(); return; }
       rid = rec.id;
     }
+    ui.rcpt = rid;
     const start = S.items.length;
     const its = r.items.map((x, k) => ({ id: uuid(), name: x.name, price: x.price, position: start + k, split_all: false, shared: false, receipt_id: rid === MAIN ? null : rid }));
     S.items.push(...its);
@@ -1420,6 +1426,21 @@ function newReceiptObj() {
 }
 const importShown = () => (ui.importOpen === null ? !S.items.length : ui.importOpen);
 
+// A row of receipt names; tapping one shows just that receipt
+function receiptMenu(sel, action, withAll) {
+  if (!multiReceipt()) return '';
+  const c = calc();
+  const tot = (id) => c.receipts.find((x) => x.rec.id === id)?.total || 0;
+  const btn = (id, label, sub) => `<button class="rcpt-tab ${sel === id ? 'on' : ''}" role="tab" aria-selected="${sel === id}" data-action="${action}" data-rid="${id}"><span class="rt-name">${esc(label)}</span>${sub ? `<span class="rt-sub">${sub}</span>` : ''}</button>`;
+  return `<nav class="rcpt-menu" role="tablist" aria-label="Receipts">
+    ${withAll ? btn('all', 'All', `${receipts().length} receipts`) : ''}
+    ${receipts().map((r) => btn(r.id, receiptLabel(r), money(tot(r.id)))).join('')}
+    ${action === 'pickRcpt' && isOpen() ? `<button class="rcpt-tab add" data-action="addReceipt" aria-label="Add another receipt">${ic('plus')}</button>` : ''}
+  </nav>`;
+}
+const selRcpt = () => (receipts().some((r) => r.id === ui.rcpt) ? ui.rcpt : MAIN);
+const viewRcpt = () => (ui.rcptView !== 'all' && receipts().some((r) => r.id === ui.rcptView) && multiReceipt() ? ui.rcptView : 'all');
+
 function payerSelect(rec) {
   const pid = payerOf(rec);
   return `<label class="paidby">${ic('wallet')}<span>Paid by</span>
@@ -1485,8 +1506,10 @@ function hostItems(c) {
         <textarea id="importText" class="inp" data-model="importText" rows="4" placeholder='{"items":[ ... ]}'>${esc(ui.importText)}</textarea>
         <button class="btn full" data-action="importReceipt">Fill in items</button>` : ''}` : ''}
   </section>`;
-  const cards = c.receipts.map((rc) => receiptCard(rc.rec, rc)).join('');
-  const tools = `${isOpen() ? `<button class="btn full add-receipt" data-action="addReceipt">${ic('plus')} Add another receipt</button>` : ''}
+  const cards = multiReceipt()
+    ? receiptMenu(selRcpt(), 'pickRcpt') + c.receipts.filter((rc) => rc.rec.id === selRcpt()).map((rc) => receiptCard(rc.rec, rc)).join('')
+    : c.receipts.map((rc) => receiptCard(rc.rec, rc)).join('');
+  const tools = `${isOpen() && !multiReceipt() ? `<button class="btn full add-receipt" data-action="addReceipt">${ic('plus')} Add another receipt</button>` : ''}
     <p class="hint center">Tap an item to edit it, change the quantity, or split it with everyone.</p>
     ${S.items.length && isOpen() ? `<button class="btn ghost full small danger-text" data-action="clearItems">${ic('eraser')} Clear all items</button>` : ''}`;
   return `${finalBanner()}
@@ -1595,6 +1618,7 @@ function hostSplit(c) {
   const active = ui.activePerson;
   let gs = groups();
   const total = gs.length;
+  if (viewRcpt() !== 'all') gs = gs.filter((g) => g.rid === viewRcpt());
   if (ui.openOnly) gs = gs.filter((g) => !g.splitAll && groupShares(g).open > 0);
   const doneCount = S.people.filter((p) => p.done && !p.is_host).length;
   const guests = S.people.filter((p) => !p.is_host).length;
@@ -1624,6 +1648,7 @@ function hostSplit(c) {
       <h2>Items</h2>
       <label class="mini-switch"><span>Still open only</span><input type="checkbox" data-action="toggleOpenOnly" ${ui.openOnly ? 'checked' : ''}></label>
     </div>
+    ${receiptMenu(viewRcpt(), 'viewRcpt', true)}
     <div class="list">${(() => {
       const activeHasPicks = active && S.claims.some((x) => x.person_id === active);
       const coachIdx = active && !activeHasPicks && isOpen() ? gs.findIndex((g) => !g.splitAll) : -1;
@@ -1820,8 +1845,8 @@ function viewGuest() {
         <span class="done-ic">${ic('check')}</span>
         <div><div class="done-title">You’re all set</div><div class="done-sub">Keep this page open — your total and pay buttons appear here when ${host ? esc(host.name) : 'the host'} finalizes. You can lock your phone, but if you close the page you’ll need to scan the QR code again.</div></div>
       </section>` : '')}
-      <section class="card picks ${done ? 'locked' : ''}"><div class="list">${(() => {
-        const gs = groups();
+      <section class="card picks ${done ? 'locked' : ''}">${receiptMenu(viewRcpt(), 'viewRcpt', true)}<div class="list">${(() => {
+        const gs = viewRcpt() === 'all' ? groups() : groups().filter((g) => g.rid === viewRcpt());
         const coachIdx = !hasPicks && !done ? gs.findIndex((g) => !g.splitAll) : -1;
         return withHeads(gs, (g, i) => claimRow(g, me.id, { coach: i === coachIdx })) || `<div class="empty-state waiting">${ic('receipt')}<p>Waiting for ${esc(hostName())} to add the items…</p><p class="muted small">They’ll pop up here on their own.</p></div>`;
       })()}</div></section>
